@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="16dp"
+    android:background="#202020">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Configurações de Transmissão"
+        android:textColor="#FFFFFF"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="16dp" />
+
+    <!-- Resolution -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Resolução"
+        android:textColor="#AAAAAA"
+        android:textSize="14sp"
+        android:layout_marginBottom="8dp" />
+
+    <RadioGroup
+        android:id="@+id/rgResolution"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="8dp">
+
+        <RadioButton
+            android:id="@+id/rbRes720"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="720p"
+            android:textColor="#FFFFFF"
+            android:buttonTint="#FFFFFF"
+            android:layout_weight="1" />
+
+        <RadioButton
+            android:id="@+id/rbRes1080"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="1080p"
+            android:textColor="#FFFFFF"
+            android:buttonTint="#FFFFFF"
+            android:layout_weight="1"
+            android:checked="true" />
+    </RadioGroup>
+
+    <!-- FPS -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Taxa de Quadros (FPS)"
+        android:textColor="#AAAAAA"
+        android:textSize="14sp"
+        android:layout_marginBottom="8dp" />
+
+    <RadioGroup
+        android:id="@+id/rgFps"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="8dp">
+
+        <RadioButton
+            android:id="@+id/rbFps30"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="30 FPS"
+            android:textColor="#FFFFFF"
+            android:buttonTint="#FFFFFF"
+            android:layout_weight="1"
+            android:checked="true" />
+
+        <RadioButton
+            android:id="@+id/rbFps60"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="60 FPS"
+            android:textColor="#FFFFFF"
+            android:buttonTint="#FFFFFF"
+            android:layout_weight="1" />
+    </RadioGroup>
+
+    <!-- Bitrate -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Qualidade (Bitrate)"
+        android:textColor="#AAAAAA"
+        android:textSize="14sp"
+        android:layout_marginBottom="8dp" />
+
+    <RadioGroup
+        android:id="@+id/rgBitrate"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="12dp">
+
+        <RadioButton
+            android:id="@+id/rbBitrateLow"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Baixa (2M)"
+            android:textColor="#FFFFFF"
+            android:buttonTint="#FFFFFF"
+            android:layout_weight="1" />
+
+        <RadioButton
+            android:id="@+id/rbBitrateMedium"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Média (5M)"
+            android:textColor="#FFFFFF"
+            android:buttonTint="#FFFFFF"
+            android:layout_weight="1" />
+
+        <RadioButton
+            android:id="@+id/rbBitrateHigh"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Alta (15M)"
+            android:textColor="#FFFFFF"
+            android:buttonTint="#FFFFFF"
+            android:layout_weight="1"
+            android:checked="true" />
+    </RadioGroup>
+
+    <!-- Bokeh / Portrait Mode -->
+    <com.google.android.material.switchmaterial.SwitchMaterial
+        android:id="@+id/switchBokeh"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Modo Retrato (Desfoque Samsung)"
+        android:textColor="#FFFFFF"
+        android:textSize="14sp"
+        android:layout_marginBottom="12dp"
+        android:checked="true" />
+
+</LinearLayout>

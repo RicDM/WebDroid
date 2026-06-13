@@ -1,0 +1,22 @@
+# Android
+android-app/build/
+android-app/app/build/
+android-app/.gradle/
+android-app/local.properties
+android-app/.idea/
+*.iml
+
+# Rust
+desktop-receiver/target/
+desktop-receiver/Cargo.lock
+
+# Python
+__pycache__/
+*.pyc
+
+# IDEs
+.vscode/
+.idea/
+
+# Logs
+*.log
