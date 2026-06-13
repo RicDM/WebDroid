@@ -1,6 +1,10 @@
 #!/bin/bash
 set -e
 
+# Resolve o caminho absoluto do projeto no exato momento da execução
+PROJECT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_DIR="${PROJECT_DIR}/desktop-receiver"
+
 echo "======================================"
 echo "    Instalador do WebDroid (Linux)    "
 echo "======================================"
@@ -12,12 +16,24 @@ if [ "$EUID" -ne 0 ]; then
   exit 1
 fi
 
-echo "[1/5] Instalando dependências do sistema (Debian/Ubuntu/Mint)..."
-apt-get update
-# v4l2loopback-dkms para a câmera virtual
-# python3-gi, python3-gi-cairo, gir1.2-appindicator3-0.1 para o tray icon nativo no Linux funcionar perfeitamente
-# python3-pil, python3-pystray para a bandeja
-apt-get install -y v4l2loopback-dkms python3-gi gir1.2-appindicator3-0.1 python3-pil python3-pystray cargo adb ffmpeg gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+echo "[1/5] Instalando dependências do sistema..."
+if command -v apt-get &> /dev/null; then
+    echo "Distribuição baseada em Debian/Ubuntu detectada."
+    apt-get update
+    apt-get install -y v4l2loopback-dkms python3-gi gir1.2-appindicator3-0.1 python3-pil python3-pystray cargo adb ffmpeg gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+elif command -v dnf &> /dev/null; then
+    echo "Distribuição baseada em Fedora/RHEL detectada."
+    dnf install -y v4l2loopback python3-gobject libappindicator-gtk3 python3-pillow python3-pystray cargo android-tools ffmpeg gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugins-ugly gstreamer1-libav gstreamer1-devel gstreamer1-plugins-base-devel
+elif command -v pacman &> /dev/null; then
+    echo "Distribuição baseada em Arch/Manjaro detectada."
+    # Removendo pacotes do gstreamer da instalação explícita, pois o Arch exige update completo do sistema (-Syu) para atualizar essas libs base,
+    # e como você já os tem instalados, forçar pelo pacman estava gerando o conflito.
+    pacman -S --needed --noconfirm v4l2loopback-dkms python-gobject libappindicator-gtk3 python-pillow python-pystray rust android-tools ffmpeg
+else
+    echo "Erro: Gerenciador de pacotes não suportado automaticamente (apt, dnf, pacman não encontrados)."
+    echo "Por favor, instale as dependências manualmente: v4l2loopback, python-gobject, appindicator3, rust/cargo, adb/android-tools, ffmpeg e gstreamer + plugins."
+    exit 1
+fi
 
 echo "[2/5] Configurando o v4l2loopback para /dev/video3..."
 echo "options v4l2loopback video_nr=3 card_label=\"WebDroid Camera\" exclusive_caps=1" > /etc/modprobe.d/webdroid.conf
@@ -36,7 +52,7 @@ if [ -z "$SUDO_USER" ]; then
     USER_HOME=$HOME
 fi
 
-cd "$(dirname "$0")/desktop-receiver"
+cd "$APP_DIR"
 # Compila como o usuário original
 sudo -u ${SUDO_USER:-$USER} cargo build --release
 
@@ -45,11 +61,9 @@ echo "[4/5] Configurando permissões e atalho do Tray App..."
 WRAPPER_SCRIPT="${USER_HOME}/.local/bin/webdroid-tray"
 mkdir -p "${USER_HOME}/.local/bin"
 
-cat << 'EOF' > "$WRAPPER_SCRIPT"
+cat << EOF > "$WRAPPER_SCRIPT"
 #!/bin/bash
 # Lança o Tray App Python
-cd "$(dirname "$0")"
-APP_DIR="$(grep -oP '^Path=\K.*' ~/.local/share/applications/webdroid.desktop)"
 cd "$APP_DIR" || exit 1
 python3 tray_app.py
 EOF
@@ -67,7 +81,7 @@ Version=1.0
 Name=WebDroid
 Comment=Câmera do Celular no PC
 Exec=$WRAPPER_SCRIPT
-Path=$(dirname "$0")/desktop-receiver
+Path=$APP_DIR
 Icon=camera-web
 Terminal=false
 Type=Application
