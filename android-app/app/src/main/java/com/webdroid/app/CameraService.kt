@@ -486,6 +486,7 @@ class CameraService : LifecycleService() {
             EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+            EGLExt.EGL_RECORDABLE_ANDROID, 1,
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -602,13 +603,19 @@ class CameraService : LifecycleService() {
     }
 
     private fun createEglWindowSurface(surface: Surface): EGLSurface? {
-        val attribs = intArrayOf(EGL14.EGL_NONE)
-        val eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, attribs, 0)
-        if (eglSurface == EGL14.EGL_NO_SURFACE) {
-            Log.e(TAG, "Failed to create EGL window surface")
+        try {
+            if (!surface.isValid) return null
+            val attribs = intArrayOf(EGL14.EGL_NONE)
+            val eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, attribs, 0)
+            if (eglSurface == EGL14.EGL_NO_SURFACE) {
+                Log.e(TAG, "Failed to create EGL window surface")
+                return null
+            }
+            return eglSurface
+        } catch (e: Exception) {
+            Log.e(TAG, "Surface is invalid or already released", e)
             return null
         }
-        return eglSurface
     }
 
     private fun recreateDisplayEglSurface(surface: Surface) {
