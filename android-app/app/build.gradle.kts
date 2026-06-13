@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "com.webdroid.app"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.webdroid.app"
         minSdk = 26 // HEVC hardware encoding and advanced Camera2/CameraX features
-        targetSdk = 34
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
     }
@@ -41,13 +41,13 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
 
     // CameraX core library using the camera2 implementation
-    val camerax_version = "1.3.1"
+    val camerax_version = "1.4.1"
     implementation("androidx.camera:camera-core:${camerax_version}")
     implementation("androidx.camera:camera-camera2:${camerax_version}")
     implementation("androidx.camera:camera-lifecycle:${camerax_version}")
     implementation("androidx.camera:camera-view:${camerax_version}")
     
-    // CameraX Extensions (for Portrait/Bokeh mode on Samsung devices)
+    // CameraX Extensions (for Portrait/Bokeh mode on supported devices)
     implementation("androidx.camera:camera-extensions:${camerax_version}")
 
     // Coroutines

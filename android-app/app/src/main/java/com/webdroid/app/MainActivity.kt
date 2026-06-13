@@ -10,6 +10,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.SeekBar
+import android.widget.Spinner
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -33,10 +39,17 @@ class MainActivity : AppCompatActivity() {
             cameraService?.setSurfaceView(viewBinding.viewFinder)
 
             // Listen for camera changes
-            cameraService?.onCameraChanged = { isFront, resolution ->
+            cameraService?.onCameraChanged = { cameraLabel, resolution ->
                 runOnUiThread {
-                    val cameraName = if (isFront) "Frontal" else "Traseira"
-                    viewBinding.tvStatus.text = "$cameraName • $resolution"
+                    viewBinding.tvStatus.text = "$cameraLabel • $resolution"
+                }
+            }
+
+            // Listen for blur mode changes
+            cameraService?.onBlurModeChanged = { mode ->
+                runOnUiThread {
+                    // Update will be reflected when settings sheet is opened
+                    Log.i(TAG, "Blur mode: $mode")
                 }
             }
         }
@@ -130,16 +143,40 @@ class MainActivity : AppCompatActivity() {
         val view = layoutInflater.inflate(R.layout.bottom_sheet_settings, null)
         bottomSheetDialog.setContentView(view)
 
+        val spinnerCamera = view.findViewById<Spinner>(R.id.spinnerCamera)
         val rgResolution = view.findViewById<android.widget.RadioGroup>(R.id.rgResolution)
         val rgFps = view.findViewById<android.widget.RadioGroup>(R.id.rgFps)
         val rgBitrate = view.findViewById<android.widget.RadioGroup>(R.id.rgBitrate)
         val switchBokeh = view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.switchBokeh)
+        val tvBlurMode = view.findViewById<TextView>(R.id.tvBlurMode)
+        val layoutBlurIntensity = view.findViewById<View>(R.id.layoutBlurIntensity)
+        val seekBlurIntensity = view.findViewById<SeekBar>(R.id.seekBlurIntensity)
 
-        // Initialize state
         cameraService?.let { service ->
+            // --- Camera Selector ---
+            val cameraNames = service.getAvailableCameraNames()
+            if (cameraNames.isNotEmpty()) {
+                val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, cameraNames)
+                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+                spinnerCamera.adapter = adapter
+                spinnerCamera.setSelection(service.getSelectedCameraIndex())
+                spinnerCamera.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(parent: AdapterView<*>?, v: View?, position: Int, id: Long) {
+                        service.selectCamera(position)
+                        // Update blur mode indicator after camera switch
+                        updateBlurModeUI(service, tvBlurMode, layoutBlurIntensity)
+                    }
+                    override fun onNothingSelected(parent: AdapterView<*>?) {}
+                }
+            }
+
+            // --- Resolution ---
             rgResolution.check(if (service.getTargetResolutionWidth() == 1280) R.id.rbRes720 else R.id.rbRes1080)
+
+            // --- FPS ---
             rgFps.check(if (service.getTargetFps() == 60) R.id.rbFps60 else R.id.rbFps30)
             
+            // --- Bitrate ---
             val bitrate = service.getVideoBitrate()
             rgBitrate.check(when {
                 bitrate <= 2_000_000 -> R.id.rbBitrateLow
@@ -147,7 +184,12 @@ class MainActivity : AppCompatActivity() {
                 else -> R.id.rbBitrateHigh
             })
 
+            // --- Bokeh / Blur ---
             switchBokeh.isChecked = service.isBokehEnabled()
+            updateBlurModeUI(service, tvBlurMode, layoutBlurIntensity)
+
+            // --- Blur Intensity ---
+            seekBlurIntensity.progress = service.getBlurIntensity().toInt()
         }
 
         // Set listeners
@@ -175,9 +217,42 @@ class MainActivity : AppCompatActivity() {
 
         switchBokeh.setOnCheckedChangeListener { _, isChecked ->
             cameraService?.setBokehEnabled(isChecked)
+            // Delay update to let the service reconfigure
+            view.postDelayed({
+                cameraService?.let { service ->
+                    updateBlurModeUI(service, tvBlurMode, layoutBlurIntensity)
+                }
+            }, 500)
         }
 
+        seekBlurIntensity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    cameraService?.setBlurIntensity(progress.toFloat())
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
         bottomSheetDialog.show()
+    }
+
+    private fun updateBlurModeUI(service: CameraService, tvBlurMode: TextView, layoutBlurIntensity: View) {
+        val mode = when {
+            service.isBokehEnabled() && service.isBokehAvailable() -> "Modo: Retrato (Hardware)"
+            service.isBokehEnabled() && service.isUsingGpuBlur() -> "Modo: Desfoque (GPU)"
+            service.isBokehEnabled() -> "Modo: Detectando..."
+            else -> "Modo: Desativado"
+        }
+        tvBlurMode.text = mode
+
+        // Show blur intensity slider only when GPU blur is active
+        layoutBlurIntensity.visibility = if (service.isUsingGpuBlur() && service.isBokehEnabled()) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
     }
 
     private fun startAndBindService() {

@@ -15,6 +15,24 @@
         android:textStyle="bold"
         android:layout_marginBottom="16dp" />
 
+    <!-- Camera Selection -->
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Câmera"
+        android:textColor="#AAAAAA"
+        android:textSize="14sp"
+        android:layout_marginBottom="8dp" />
+
+    <Spinner
+        android:id="@+id/spinnerCamera"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="#333333"
+        android:popupBackground="#333333"
+        android:layout_marginBottom="12dp"
+        android:padding="8dp" />
+
     <!-- Resolution -->
     <TextView
         android:layout_width="wrap_content"
@@ -132,15 +150,52 @@
             android:checked="true" />
     </RadioGroup>
 
-    <!-- Bokeh / Portrait Mode -->
+    <!-- Bokeh / Portrait Mode / GPU Blur -->
     <com.google.android.material.switchmaterial.SwitchMaterial
         android:id="@+id/switchBokeh"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Modo Retrato (Desfoque Samsung)"
+        android:text="Modo Retrato / Desfoque"
         android:textColor="#FFFFFF"
         android:textSize="14sp"
-        android:layout_marginBottom="12dp"
+        android:layout_marginBottom="4dp"
         android:checked="true" />
+
+    <TextView
+        android:id="@+id/tvBlurMode"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Modo: Detectando..."
+        android:textColor="#888888"
+        android:textSize="12sp"
+        android:layout_marginBottom="8dp" />
+
+    <!-- Blur intensity slider (visible only for GPU blur) -->
+    <LinearLayout
+        android:id="@+id/layoutBlurIntensity"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone"
+        android:layout_marginBottom="12dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Intensidade do Desfoque"
+            android:textColor="#AAAAAA"
+            android:textSize="12sp"
+            android:layout_marginBottom="4dp" />
+
+        <SeekBar
+            android:id="@+id/seekBlurIntensity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:min="1"
+            android:max="15"
+            android:progress="5"
+            android:progressTint="#FFFFFF"
+            android:thumbTint="#FFFFFF" />
+    </LinearLayout>
 
 </LinearLayout>

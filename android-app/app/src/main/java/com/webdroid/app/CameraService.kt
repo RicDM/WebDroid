@@ -27,6 +27,7 @@ import android.util.Size
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -45,12 +46,14 @@ import kotlinx.coroutines.launch
  * Foreground Service that manages the camera and encoding pipeline.
  *
  * Architecture:
- *   CameraX Preview (with Bokeh) → SurfaceTexture (OES texture)
+ *   CameraX Preview (with Bokeh or GPU Blur) → SurfaceTexture (OES texture)
  *       → EGL rendering → MediaCodec Surface input → H.265 → TCP → Desktop
  *       → EGL rendering → SurfaceView → Screen display
  *
- * This approach captures the Bokeh-processed frames (unlike ImageAnalysis which
- * only gets raw camera data without extensions applied).
+ * Supports:
+ *   - Multiple camera lenses (wide, ultra-wide, telephoto, front)
+ *   - Hardware Bokeh (via CameraX Extensions) with GPU blur fallback
+ *   - Dynamic resolution/FPS/bitrate control
  */
 class CameraService : LifecycleService() {
 
@@ -60,7 +63,10 @@ class CameraService : LifecycleService() {
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
-    private var isFrontCamera = false
+
+    // Multi-camera support
+    private var selectedCameraIndex = 0
+    private var availableCameraInfoList: List<CameraInfo> = emptyList()
 
     // EGL pipeline (all accessed on glThread only)
     private var glThread: HandlerThread? = null
@@ -86,14 +92,20 @@ class CameraService : LifecycleService() {
     @Volatile private var cameraWidth = 1920
     @Volatile private var cameraHeight = 1080
 
+    // Blur mode tracking
+    @Volatile private var isUsingGpuBlur = false
+    @Volatile private var isBokehAvailableForCurrentCamera = false
+
     // Callbacks to notify the Activity
-    var onCameraChanged: ((isFront: Boolean, resolution: String) -> Unit)? = null
+    var onCameraChanged: ((cameraLabel: String, resolution: String) -> Unit)? = null
         set(value) {
             field = value
             if (cameraWidth > 1 && cameraHeight > 1) {
-                value?.invoke(isFrontCamera, "${cameraWidth}x${cameraHeight}")
+                value?.invoke(getCameraLabel(), "${cameraWidth}x${cameraHeight}")
             }
         }
+    var onBlurModeChanged: ((mode: String) -> Unit)? = null
+    var onCamerasDiscovered: ((cameras: List<String>) -> Unit)? = null
 
     inner class LocalBinder : Binder() {
         fun getService(): CameraService = this@CameraService
@@ -134,6 +146,13 @@ class CameraService : LifecycleService() {
                 Log.i(TAG, "Encoder EGL surface destroyed due to client disconnect")
             }
         }
+
+        // Pre-initialize camera provider and extensions manager in parallel
+        // This runs BEFORE SurfaceView is ready, saving startup time
+        preInitializeCamera()
+
+        // Pre-warm GL thread so it's ready when SurfaceView appears
+        preWarmGlThread()
 
         lifecycleScope.launch {
             cameraEncoder.startServer()
@@ -195,12 +214,42 @@ class CameraService : LifecycleService() {
     private var isBokehEnabled = true
     var camera: androidx.camera.core.Camera? = null
 
-    fun isFrontCamera(): Boolean = isFrontCamera
+    fun getSelectedCameraIndex(): Int = selectedCameraIndex
 
+    fun getCameraLabel(): String {
+        if (availableCameraInfoList.isEmpty()) return "Câmera"
+        val info = availableCameraInfoList.getOrNull(selectedCameraIndex)
+        return getCameraDisplayName(info, selectedCameraIndex)
+    }
+
+    /**
+     * Returns a list of human-readable camera names for the UI.
+     */
+    fun getAvailableCameraNames(): List<String> {
+        return availableCameraInfoList.mapIndexed { index, info ->
+            getCameraDisplayName(info, index)
+        }
+    }
+
+    /**
+     * Select a specific camera by its index in the available cameras list.
+     */
+    fun selectCamera(index: Int) {
+        if (index in availableCameraInfoList.indices && index != selectedCameraIndex) {
+            selectedCameraIndex = index
+            saveSettings()
+            Log.i(TAG, "Switching to camera index $index")
+            bindCameraUseCases()
+        }
+    }
+
+    /**
+     * Cycle to the next available camera (for the quick-switch button).
+     */
     fun switchCamera() {
-        isFrontCamera = !isFrontCamera
-        saveSettings()
-        bindCameraUseCases()
+        if (availableCameraInfoList.isEmpty()) return
+        val nextIndex = (selectedCameraIndex + 1) % availableCameraInfoList.size
+        selectCamera(nextIndex)
     }
 
     fun rotateVideo() {
@@ -244,14 +293,29 @@ class CameraService : LifecycleService() {
         if (isBokehEnabled != enabled) {
             isBokehEnabled = enabled
             saveSettings()
-            Log.i(TAG, "Bokeh mode enabled: $enabled")
+            Log.i(TAG, "Bokeh/blur mode enabled: $enabled")
             Handler(Looper.getMainLooper()).post { bindCameraUseCases() }
         }
+    }
+
+    fun setBlurIntensity(intensity: Float) {
+        val clamped = intensity.coerceIn(1f, 15f)
+        glHandler?.post {
+            textureRenderer?.blurIntensity = clamped
+        }
+        getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
+            .edit().putFloat("blurIntensity", clamped).apply()
     }
 
     fun getTargetResolutionWidth() = targetResolutionWidth
     fun getTargetFps() = targetFps
     fun isBokehEnabled() = isBokehEnabled
+    fun isUsingGpuBlur() = isUsingGpuBlur
+    fun isBokehAvailable() = isBokehAvailableForCurrentCamera
+    fun getBlurIntensity(): Float {
+        val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
+        return prefs.getFloat("blurIntensity", 5f)
+    }
     fun getVideoBitrate(): Int {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
         return prefs.getInt("videoBitrate", 15_000_000)
@@ -259,7 +323,7 @@ class CameraService : LifecycleService() {
 
     private fun loadSettings() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
-        isFrontCamera = prefs.getBoolean("isFrontCamera", false)
+        selectedCameraIndex = prefs.getInt("selectedCameraIndex", 0)
         manualRotation = prefs.getFloat("manualRotation", 0f)
         isMirrored = prefs.getBoolean("isMirrored", false)
         targetResolutionWidth = prefs.getInt("targetResolutionWidth", 1920)
@@ -274,7 +338,7 @@ class CameraService : LifecycleService() {
     private fun saveSettings() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
         prefs.edit().apply {
-            putBoolean("isFrontCamera", isFrontCamera)
+            putInt("selectedCameraIndex", selectedCameraIndex)
             putFloat("manualRotation", manualRotation)
             putBoolean("isMirrored", isMirrored)
             putInt("targetResolutionWidth", targetResolutionWidth)
@@ -284,26 +348,123 @@ class CameraService : LifecycleService() {
         }.apply()
     }
 
+    // ==================== Pre-initialization (Speed Optimization) ====================
+
+    /**
+     * Pre-load CameraProvider and ExtensionsManager in parallel during onCreate(),
+     * BEFORE the SurfaceView is even created. This eliminates the largest startup delay.
+     */
+    private fun preInitializeCamera() {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
+        cameraProviderFuture.addListener({
+            cameraProvider = cameraProviderFuture.get()
+            Log.i(TAG, "CameraProvider ready")
+
+            // Discover all available cameras
+            discoverCameras()
+
+            // Load Extensions Manager in parallel (no artificial delay)
+            val extFuture = ExtensionsManager.getInstanceAsync(this, cameraProvider!!)
+            extFuture.addListener({
+                extensionsManager = extFuture.get()
+                Log.i(TAG, "ExtensionsManager ready")
+
+                // If camera is already bound, rebind with extensions
+                if (cameraSurface != null && isBokehEnabled) {
+                    bindCameraUseCases()
+                }
+            }, ContextCompat.getMainExecutor(this))
+
+            // If GL is already set up (SurfaceView was fast), bind camera now
+            if (cameraSurface != null) {
+                bindCameraUseCases()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    /**
+     * Pre-warm the GL thread during onCreate() so it's immediately ready
+     * when the SurfaceView appears.
+     */
+    private fun preWarmGlThread() {
+        if (glThread != null) return
+        glThread = HandlerThread("WebDroid-GL").also { it.start() }
+        glHandler = Handler(glThread!!.looper)
+        Log.i(TAG, "GL thread pre-warmed")
+    }
+
+    /**
+     * Discover all available cameras and build the selection list.
+     */
+    private fun discoverCameras() {
+        val provider = cameraProvider ?: return
+        availableCameraInfoList = provider.availableCameraInfos
+        Log.i(TAG, "Discovered ${availableCameraInfoList.size} cameras")
+
+        // Validate saved index
+        if (selectedCameraIndex >= availableCameraInfoList.size) {
+            selectedCameraIndex = 0
+        }
+
+        // Notify UI
+        val names = getAvailableCameraNames()
+        Handler(Looper.getMainLooper()).post {
+            onCamerasDiscovered?.invoke(names)
+        }
+    }
+
+    /**
+     * Generate a human-readable name for a camera lens.
+     */
+    private fun getCameraDisplayName(info: CameraInfo?, index: Int): String {
+        if (info == null) return "Câmera $index"
+
+        val facing = try {
+            val lensFacing = info.lensFacing
+            when (lensFacing) {
+                CameraSelector.LENS_FACING_FRONT -> "Frontal"
+                CameraSelector.LENS_FACING_BACK -> "Traseira"
+                else -> "Câmera"
+            }
+        } catch (e: Exception) {
+            "Câmera"
+        }
+
+        // Try to identify ultra-wide, wide, telephoto by intrinsic zoom ratio
+        val zoomState = info.zoomState.value
+        val minZoom = zoomState?.minZoomRatio ?: 1f
+
+        val lensType = when {
+            minZoom < 0.7f -> "Ultra-Wide"
+            minZoom > 1.5f -> "Telephoto"
+            else -> ""
+        }
+
+        return if (lensType.isNotEmpty()) {
+            "$facing ($lensType)"
+        } else {
+            "$facing ${index + 1}"
+        }
+    }
+
     // ==================== EGL Pipeline ====================
 
     private fun initGlPipeline() {
-        if (glThread != null) {
-            // Already initialized, just recreate display surface
-            glHandler?.post {
+        glHandler?.post {
+            if (eglDisplay == null || eglDisplay == EGL14.EGL_NO_DISPLAY) {
+                setupEgl()
+                setupCameraTexture()
+            } else {
+                // EGL already set up, just recreate display surface
                 displaySurface?.let { recreateDisplayEglSurface(it) }
             }
-            return
-        }
 
-        glThread = HandlerThread("WebDroid-GL").also { it.start() }
-        glHandler = Handler(glThread!!.looper)
-
-        glHandler?.post {
-            setupEgl()
-            setupCameraTexture()
-            // Initialize camera on main thread
+            // Bind camera on main thread (provider may already be ready)
             Handler(Looper.getMainLooper()).post {
-                initializeCamera()
+                if (cameraProvider != null) {
+                    bindCameraUseCases()
+                }
+                // else: preInitializeCamera() will call bindCameraUseCases() when ready
             }
         }
     }
@@ -343,10 +504,13 @@ class CameraService : LifecycleService() {
         pbufferSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, pbAttribs, 0)
         EGL14.eglMakeCurrent(eglDisplay, pbufferSurface, pbufferSurface, eglContext)
 
-        // Initialize GL renderer
+        // Initialize GL renderer (with blur support)
         val renderer = TextureRenderer()
         renderer.init()
         textureRenderer = renderer
+
+        // Restore blur intensity from prefs
+        renderer.blurIntensity = getBlurIntensity()
 
         // Create display EGL surface
         displaySurface?.let {
@@ -488,31 +652,6 @@ class CameraService : LifecycleService() {
 
     // ==================== Camera Logic ====================
 
-    private fun initializeCamera() {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
-        cameraProviderFuture.addListener({
-            cameraProvider = cameraProviderFuture.get()
-            
-            // 1. Inicia a câmera instantaneamente (sem extensões, imagem limpa)
-            bindCameraUseCases() 
-
-            // 2. Carrega a pesada biblioteca de Extensões Neural (Bokeh) em segundo plano,
-            // mas com um atraso de 1.5s para garantir que a câmera limpa já apareceu na tela.
-            Handler(Looper.getMainLooper()).postDelayed({
-                val extFuture = ExtensionsManager.getInstanceAsync(this, cameraProvider!!)
-                extFuture.addListener({
-                    extensionsManager = extFuture.get()
-                    // 3. Se o Desfoque estava ativado, agora que carregou, fazemos a troca para o modo Retrato
-                    if (isBokehEnabled) {
-                        Log.i(TAG, "ExtensionsManager carregado. Aplicando Modo Retrato...")
-                        bindCameraUseCases()
-                    }
-                }, ContextCompat.getMainExecutor(this))
-            }, 1500)
-
-        }, ContextCompat.getMainExecutor(this))
-    }
-
     private fun bindCameraUseCases() {
         val provider = cameraProvider ?: return
 
@@ -537,23 +676,22 @@ class CameraService : LifecycleService() {
         val preview = previewBuilder.build()
 
         // Provide our SurfaceTexture as the preview surface.
-        // CameraX will render Bokeh-processed frames to this texture.
         preview.setSurfaceProvider { request ->
             val resolution = request.resolution
             
             // Set SurfaceTexture buffer size to match camera raw resolution
             cameraSurfaceTexture?.setDefaultBufferSize(resolution.width, resolution.height)
 
-            // Listen for transformation info just to trigger updates, but force landscape dimensions
+            // Listen for transformation info
             request.setTransformationInfoListener(ContextCompat.getMainExecutor(this)) { info ->
                 cameraWidth = resolution.width
                 cameraHeight = resolution.height
                 cameraRotationDegrees = info.rotationDegrees
-                Log.i(TAG, "Camera active resolution: ${cameraWidth}x${cameraHeight} (Raw: ${resolution.width}x${resolution.height}, Rot: ${info.rotationDegrees})")
+                Log.i(TAG, "Camera active resolution: ${cameraWidth}x${cameraHeight} (Rot: ${info.rotationDegrees})")
 
                 // Initialize encoder with landscape dimensions
                 glHandler?.post {
-                    cameraEncoder.setFps(targetFps) // Update encoder target FPS
+                    cameraEncoder.setFps(targetFps)
                     val encoderSurface = cameraEncoder.initEncoder(cameraWidth, cameraHeight)
                     if (encoderSurface != null) {
                         destroyEglSurface(encoderEglSurface)
@@ -564,7 +702,7 @@ class CameraService : LifecycleService() {
 
                 // Notify UI
                 Handler(Looper.getMainLooper()).post {
-                    onCameraChanged?.invoke(isFrontCamera, "${cameraWidth}x${cameraHeight}")
+                    onCameraChanged?.invoke(getCameraLabel(), "${cameraWidth}x${cameraHeight}")
                 }
             }
 
@@ -574,28 +712,77 @@ class CameraService : LifecycleService() {
             }
         }
 
-        // Build camera selector, with Bokeh if available
-        var cameraSelector = if (isFrontCamera) {
-            CameraSelector.DEFAULT_FRONT_CAMERA
+        // Build camera selector from the selected camera info
+        var cameraSelector = buildCameraSelector()
+
+        // Check Bokeh availability for the current camera
+        val extMgr = extensionsManager
+        isBokehAvailableForCurrentCamera = extMgr != null &&
+            extMgr.isExtensionAvailable(cameraSelector, ExtensionMode.BOKEH)
+
+        if (isBokehEnabled && isBokehAvailableForCurrentCamera && extMgr != null) {
+            // Use hardware Bokeh
+            Log.i(TAG, "Bokeh (Portrait) mode available, using hardware")
+            cameraSelector = extMgr.getExtensionEnabledCameraSelector(cameraSelector, ExtensionMode.BOKEH)
+            isUsingGpuBlur = false
+            glHandler?.post { textureRenderer?.isBlurEnabled = false }
+        } else if (isBokehEnabled && !isBokehAvailableForCurrentCamera) {
+            // Fallback to GPU blur
+            Log.i(TAG, "Bokeh not available for this camera, using GPU blur fallback")
+            isUsingGpuBlur = true
+            glHandler?.post { textureRenderer?.isBlurEnabled = true }
         } else {
-            CameraSelector.DEFAULT_BACK_CAMERA
+            // No blur
+            Log.i(TAG, "Blur/Bokeh disabled")
+            isUsingGpuBlur = false
+            glHandler?.post { textureRenderer?.isBlurEnabled = false }
         }
 
-        val extMgr = extensionsManager
-        if (isBokehEnabled && extMgr != null && extMgr.isExtensionAvailable(cameraSelector, ExtensionMode.BOKEH)) {
-            Log.i(TAG, "Bokeh (Portrait) mode available, enabling")
-            cameraSelector = extMgr.getExtensionEnabledCameraSelector(cameraSelector, ExtensionMode.BOKEH)
-        } else {
-            Log.i(TAG, "Bokeh disabled or not available")
+        // Notify UI about blur mode
+        Handler(Looper.getMainLooper()).post {
+            val mode = when {
+                isBokehEnabled && isBokehAvailableForCurrentCamera -> "Retrato (Hardware)"
+                isBokehEnabled && isUsingGpuBlur -> "Desfoque (GPU)"
+                else -> "Desativado"
+            }
+            onBlurModeChanged?.invoke(mode)
         }
 
         try {
             provider.unbindAll()
             camera = provider.bindToLifecycle(this, cameraSelector, preview)
-            Log.i(TAG, "Camera bound: ${if (isFrontCamera) "FRONT" else "BACK"}")
+            Log.i(TAG, "Camera bound: ${getCameraLabel()}")
         } catch (exc: Exception) {
             Log.e(TAG, "Use case binding failed", exc)
+            // If binding fails (e.g., resolution not supported), try fallback
+            if (targetResolutionWidth > 1280) {
+                Log.w(TAG, "Retrying with lower resolution 1280x720")
+                targetResolutionWidth = 1280
+                targetResolutionHeight = 720
+                bindCameraUseCases()
+            }
         }
+    }
+
+    /**
+     * Build a CameraSelector from the selected camera index.
+     */
+    private fun buildCameraSelector(): CameraSelector {
+        if (availableCameraInfoList.isEmpty()) {
+            return CameraSelector.DEFAULT_BACK_CAMERA
+        }
+
+        val selectedInfo = availableCameraInfoList.getOrNull(selectedCameraIndex)
+        if (selectedInfo == null) {
+            selectedCameraIndex = 0
+            return CameraSelector.DEFAULT_BACK_CAMERA
+        }
+
+        return CameraSelector.Builder()
+            .addCameraFilter { cameraInfos ->
+                cameraInfos.filter { it == selectedInfo }
+            }
+            .build()
     }
 
     // ==================== Notification ====================
