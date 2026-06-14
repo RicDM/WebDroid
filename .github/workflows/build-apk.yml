@@ -32,9 +32,20 @@ jobs:
       - name: Build with Gradle
         run: cd android-app && ./gradlew assembleRelease
 
-      - name: Upload APK
+      - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
         with:
           name: app-release
           path: android-app/app/build/outputs/apk/release/app-release.apk
           retention-days: 7
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: WebDroid Build #${{ github.run_number }}
+          body: "Compilação automatizada do APK mais recente do WebDroid."
+          files: android-app/app/build/outputs/apk/release/app-release.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
