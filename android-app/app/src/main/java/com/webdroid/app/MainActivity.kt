@@ -11,15 +11,17 @@ import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import android.view.View
-import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.SeekBar
-import android.widget.Spinner
+import android.widget.AutoCompleteTextView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.slider.Slider
+import com.google.android.material.switchmaterial.SwitchMaterial
 import com.webdroid.app.databinding.ActivityMainBinding
 
 class MainActivity : AppCompatActivity() {
@@ -139,119 +141,149 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSettingsBottomSheet() {
-        val bottomSheetDialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
-        val view = layoutInflater.inflate(R.layout.bottom_sheet_settings, null)
-        bottomSheetDialog.setContentView(view)
+        val dialog = android.app.Dialog(this)
+        val view = layoutInflater.inflate(R.layout.dialog_settings, null)
+        dialog.setContentView(view)
 
-        val spinnerCamera = view.findViewById<Spinner>(R.id.spinnerCamera)
-        val rgResolution = view.findViewById<android.widget.RadioGroup>(R.id.rgResolution)
-        val rgFps = view.findViewById<android.widget.RadioGroup>(R.id.rgFps)
-        val rgBitrate = view.findViewById<android.widget.RadioGroup>(R.id.rgBitrate)
-        val switchBokeh = view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.switchBokeh)
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setDimAmount(0.5f)
+
+        // Force the dialog width to be 90% of screen width
+        val displayMetrics = resources.displayMetrics
+        val dialogWidth = (displayMetrics.widthPixels * 0.90).toInt()
+        dialog.window?.setLayout(dialogWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        val spinnerCamera = view.findViewById<AutoCompleteTextView>(R.id.spinnerCamera)
+        val tgResolution = view.findViewById<MaterialButtonToggleGroup>(R.id.tgResolution)
+        val tgFps = view.findViewById<MaterialButtonToggleGroup>(R.id.tgFps)
+        val tgBitrate = view.findViewById<MaterialButtonToggleGroup>(R.id.tgBitrate)
+        val switchBokeh = view.findViewById<SwitchMaterial>(R.id.switchBokeh)
         val tvBlurMode = view.findViewById<TextView>(R.id.tvBlurMode)
-        val layoutBlurIntensity = view.findViewById<View>(R.id.layoutBlurIntensity)
-        val seekBlurIntensity = view.findViewById<SeekBar>(R.id.seekBlurIntensity)
+        val tvBitrateStatus = view.findViewById<TextView>(R.id.tvBitrateStatus)
+
+        val btnRes4K = view.findViewById<android.widget.Button>(R.id.btnRes4K)
 
         cameraService?.let { service ->
             // --- Camera Selector ---
             val cameraNames = service.getAvailableCameraNames()
             if (cameraNames.isNotEmpty()) {
-                val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, cameraNames)
-                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-                spinnerCamera.adapter = adapter
-                spinnerCamera.setSelection(service.getSelectedCameraIndex())
-                spinnerCamera.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(parent: AdapterView<*>?, v: View?, position: Int, id: Long) {
-                        service.selectCamera(position)
-                        // Update blur mode indicator after camera switch
-                        updateBlurModeUI(service, tvBlurMode, layoutBlurIntensity)
-                    }
-                    override fun onNothingSelected(parent: AdapterView<*>?) {}
+                val adapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, cameraNames)
+                spinnerCamera.setAdapter(adapter)
+                
+                // Set current selection
+                val currentIndex = service.getSelectedCameraIndex()
+                if (currentIndex in cameraNames.indices) {
+                    spinnerCamera.setText(cameraNames[currentIndex], false)
+                }
+
+                spinnerCamera.setOnItemClickListener { _, _, position, _ ->
+                    service.selectCamera(position)
+                    updateBlurModeUI(service, switchBokeh, tvBlurMode)
+                    updateDynamicUI(service, btnRes4K, tgResolution, tvBitrateStatus)
                 }
             }
 
             // --- Resolution ---
-            rgResolution.check(if (service.getTargetResolutionWidth() == 1280) R.id.rbRes720 else R.id.rbRes1080)
+            tgResolution.check(when (service.getTargetResolutionWidth()) {
+                1280 -> R.id.btnRes720
+                3840 -> R.id.btnRes4K
+                else -> R.id.btnRes1080
+            })
 
             // --- FPS ---
-            rgFps.check(if (service.getTargetFps() == 60) R.id.rbFps60 else R.id.rbFps30)
+            tgFps.check(if (service.getTargetFps() == 60) R.id.btnFps60 else R.id.btnFps30)
             
             // --- Bitrate ---
-            val bitrate = service.getVideoBitrate()
-            rgBitrate.check(when {
-                bitrate <= 2_000_000 -> R.id.rbBitrateLow
-                bitrate <= 5_000_000 -> R.id.rbBitrateMedium
-                else -> R.id.rbBitrateHigh
+            val bitrate = service.getBitrateLevel()
+            tgBitrate.check(when (bitrate) {
+                0 -> R.id.btnBitrateLow
+                1 -> R.id.btnBitrateMedium
+                else -> R.id.btnBitrateHigh
             })
 
             // --- Bokeh / Blur ---
             switchBokeh.isChecked = service.isBokehEnabled()
-            updateBlurModeUI(service, tvBlurMode, layoutBlurIntensity)
-
-            // --- Blur Intensity ---
-            seekBlurIntensity.progress = service.getBlurIntensity().toInt()
+            updateBlurModeUI(service, switchBokeh, tvBlurMode)
+            updateDynamicUI(service, btnRes4K, tgResolution, tvBitrateStatus)
         }
 
         // Set listeners
-        rgResolution.setOnCheckedChangeListener { _, checkedId ->
-            when (checkedId) {
-                R.id.rbRes720 -> cameraService?.setTargetResolution(1280, 720)
-                R.id.rbRes1080 -> cameraService?.setTargetResolution(1920, 1080)
+        tgResolution.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (isChecked) {
+                when (checkedId) {
+                    R.id.btnRes720 -> cameraService?.setTargetResolution(1280, 720)
+                    R.id.btnRes1080 -> cameraService?.setTargetResolution(1920, 1080)
+                    R.id.btnRes4K -> cameraService?.setTargetResolution(3840, 2160)
+                }
+                cameraService?.let { updateDynamicUI(it, btnRes4K, tgResolution, tvBitrateStatus) }
             }
         }
 
-        rgFps.setOnCheckedChangeListener { _, checkedId ->
-            when (checkedId) {
-                R.id.rbFps30 -> cameraService?.setTargetFps(30)
-                R.id.rbFps60 -> cameraService?.setTargetFps(60)
+        tgFps.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (isChecked) {
+                when (checkedId) {
+                    R.id.btnFps30 -> cameraService?.setTargetFps(30)
+                    R.id.btnFps60 -> cameraService?.setTargetFps(60)
+                }
+                cameraService?.let { updateDynamicUI(it, btnRes4K, tgResolution, tvBitrateStatus) }
             }
         }
 
-        rgBitrate.setOnCheckedChangeListener { _, checkedId ->
-            when (checkedId) {
-                R.id.rbBitrateLow -> cameraService?.setVideoBitrate(2_000_000)
-                R.id.rbBitrateMedium -> cameraService?.setVideoBitrate(5_000_000)
-                R.id.rbBitrateHigh -> cameraService?.setVideoBitrate(15_000_000)
+        tgBitrate.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (isChecked) {
+                when (checkedId) {
+                    R.id.btnBitrateLow -> cameraService?.setVideoBitrateLevel(0)
+                    R.id.btnBitrateMedium -> cameraService?.setVideoBitrateLevel(1)
+                    R.id.btnBitrateHigh -> cameraService?.setVideoBitrateLevel(2)
+                }
+                cameraService?.let { updateDynamicUI(it, btnRes4K, tgResolution, tvBitrateStatus) }
             }
         }
 
         switchBokeh.setOnCheckedChangeListener { _, isChecked ->
             cameraService?.setBokehEnabled(isChecked)
-            // Delay update to let the service reconfigure
             view.postDelayed({
-                cameraService?.let { service ->
-                    updateBlurModeUI(service, tvBlurMode, layoutBlurIntensity)
+                val btnRes4K = view.findViewById<android.widget.Button>(R.id.btnRes4K)
+
+        cameraService?.let { service ->
+                    updateBlurModeUI(service, switchBokeh, tvBlurMode)
                 }
             }, 500)
         }
 
-        seekBlurIntensity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    cameraService?.setBlurIntensity(progress.toFloat())
-                }
-            }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-
-        bottomSheetDialog.show()
+        dialog.show()
     }
 
-    private fun updateBlurModeUI(service: CameraService, tvBlurMode: TextView, layoutBlurIntensity: View) {
-        val mode = when {
-            service.isBokehEnabled() && service.isBokehAvailable() -> "Modo: Retrato (Hardware)"
-            service.isBokehEnabled() && service.isUsingGpuBlur() -> "Modo: Desfoque (GPU)"
-            service.isBokehEnabled() -> "Modo: Detectando..."
-            else -> "Modo: Desativado"
-        }
-        tvBlurMode.text = mode
-
-        // Show blur intensity slider only when GPU blur is active
-        layoutBlurIntensity.visibility = if (service.isUsingGpuBlur() && service.isBokehEnabled()) {
-            View.VISIBLE
+    private fun updateDynamicUI(
+        service: CameraService, 
+        btnRes4K: android.widget.Button,
+        tgResolution: com.google.android.material.button.MaterialButtonToggleGroup,
+        tvBitrateStatus: android.widget.TextView
+    ) {
+        val supports4K = service.doesCurrentCameraSupport4K()
+        if (supports4K) {
+            btnRes4K.visibility = android.view.View.VISIBLE
         } else {
-            View.GONE
+            btnRes4K.visibility = android.view.View.GONE
+            if (service.getTargetResolutionWidth() == 3840) {
+                // Fallback to 1080p if 4K was selected but is not supported on this lens
+                service.setTargetResolution(1920, 1080)
+                tgResolution.check(R.id.btnRes1080)
+            }
+        }
+        
+        val estMbps = service.getCurrentEstimatedBitrateMbps()
+        tvBitrateStatus.text = "Consumo Estimado: ~${String.format("%.1f", estMbps)} Mbps"
+    }
+
+    private fun updateBlurModeUI(service: CameraService, switchBokeh: SwitchMaterial, tvBlurMode: TextView) {
+        if (!service.isBokehAvailable()) {
+            switchBokeh.visibility = View.GONE
+            tvBlurMode.visibility = View.GONE
+        } else {
+            switchBokeh.visibility = View.VISIBLE
+            tvBlurMode.visibility = View.VISIBLE
+            tvBlurMode.text = if (service.isBokehEnabled()) "Ativado (Hardware)" else "Desativado"
         }
     }
 

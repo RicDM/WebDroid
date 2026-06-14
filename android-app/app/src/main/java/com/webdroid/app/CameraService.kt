@@ -66,7 +66,14 @@ class CameraService : LifecycleService() {
 
     // Multi-camera support
     private var selectedCameraIndex = 0
-    private var availableCameraInfoList: List<CameraInfo> = emptyList()
+    data class CameraOption(
+        val name: String,
+        val logicalInfo: androidx.camera.core.CameraInfo,
+        val physicalId: String? = null,
+        val targetZoomRatio: Float? = null,
+        val supports4K: Boolean = false
+    )
+    private var availableCameraOptions: List<CameraOption> = emptyList()
 
     // EGL pipeline (all accessed on glThread only)
     private var glThread: HandlerThread? = null
@@ -179,14 +186,20 @@ class CameraService : LifecycleService() {
 
     // ==================== Public API ====================
 
+    private fun handleSurfaceCreated(surface: Surface, width: Int, height: Int) {
+        if (displaySurface != null) return // Evita inicializar múltiplas vezes
+        Log.i(TAG, "Display surface created")
+        displaySurface = surface
+        displayWidth = width.coerceAtLeast(1)
+        displayHeight = height.coerceAtLeast(1)
+        initGlPipeline()
+    }
+
     fun setSurfaceView(surfaceView: SurfaceView) {
-        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+        val holder = surfaceView.holder
+        holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
-                Log.i(TAG, "Display surface created")
-                displaySurface = holder.surface
-                displayWidth = surfaceView.width.coerceAtLeast(1)
-                displayHeight = surfaceView.height.coerceAtLeast(1)
-                initGlPipeline()
+                handleSurfaceCreated(holder.surface, surfaceView.width, surfaceView.height)
             }
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -206,36 +219,43 @@ class CameraService : LifecycleService() {
                 displaySurface = null
             }
         })
+
+        // Correção do Bug Xiaomi: Se a Surface já estiver válida (criada antes do callback), inicializa imediatamente
+        if (holder.surface != null && holder.surface.isValid) {
+            Log.i(TAG, "Display surface is already valid, initializing immediately")
+            handleSurfaceCreated(holder.surface, surfaceView.width, surfaceView.height)
+        }
     }
 
     private var targetResolutionWidth = 1920
     private var targetResolutionHeight = 1080
     private var targetFps = 30
     private var isBokehEnabled = true
+    private var bitrateLevel = 1
+
+    fun getBitrateLevel(): Int = bitrateLevel
     var camera: androidx.camera.core.Camera? = null
 
     fun getSelectedCameraIndex(): Int = selectedCameraIndex
 
     fun getCameraLabel(): String {
-        if (availableCameraInfoList.isEmpty()) return "Câmera"
-        val info = availableCameraInfoList.getOrNull(selectedCameraIndex)
-        return getCameraDisplayName(info, selectedCameraIndex)
+        if (availableCameraOptions.isEmpty()) return "Câmera"
+        val option = availableCameraOptions.getOrNull(selectedCameraIndex)
+        return option?.name ?: "Câmera"
     }
 
     /**
      * Returns a list of human-readable camera names for the UI.
      */
     fun getAvailableCameraNames(): List<String> {
-        return availableCameraInfoList.mapIndexed { index, info ->
-            getCameraDisplayName(info, index)
-        }
+        return availableCameraOptions.map { it.name }
     }
 
     /**
      * Select a specific camera by its index in the available cameras list.
      */
     fun selectCamera(index: Int) {
-        if (index in availableCameraInfoList.indices && index != selectedCameraIndex) {
+        if (index in availableCameraOptions.indices && index != selectedCameraIndex) {
             selectedCameraIndex = index
             saveSettings()
             Log.i(TAG, "Switching to camera index $index")
@@ -247,8 +267,8 @@ class CameraService : LifecycleService() {
      * Cycle to the next available camera (for the quick-switch button).
      */
     fun switchCamera() {
-        if (availableCameraInfoList.isEmpty()) return
-        val nextIndex = (selectedCameraIndex + 1) % availableCameraInfoList.size
+        if (availableCameraOptions.isEmpty()) return
+        val nextIndex = (selectedCameraIndex + 1) % availableCameraOptions.size
         selectCamera(nextIndex)
     }
 
@@ -283,10 +303,45 @@ class CameraService : LifecycleService() {
         }
     }
 
-    fun setVideoBitrate(bitrate: Int) {
-        cameraEncoder.setVideoBitrate(bitrate)
+    fun setVideoBitrateLevel(level: Int) {
+        bitrateLevel = level
         getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
-            .edit().putInt("videoBitrate", bitrate).apply()
+            .edit().putInt("bitrateLevel", level).apply()
+        Log.i(TAG, "Changing bitrate level to $level, restarting encoder...")
+        Handler(Looper.getMainLooper()).post { bindCameraUseCases() }
+    }
+    
+    fun doesCurrentCameraSupport4K(): Boolean {
+        return availableCameraOptions.getOrNull(selectedCameraIndex)?.supports4K ?: false
+    }
+    
+    fun getCurrentEstimatedBitrateMbps(): Float {
+        val bps = calculateOptimalBitrate(targetResolutionWidth, targetResolutionHeight, targetFps, bitrateLevel)
+        return bps / 1_000_000f
+    }
+    
+    private fun calculateOptimalBitrate(width: Int, height: Int, fps: Int, level: Int): Int {
+        val pixelsPerSec = width * height * fps.toLong()
+        
+        // Base multipliers for HEVC (H.265)
+        val multiplier = when (level) {
+            0 -> 0.05f // Min
+            1 -> 0.10f // Med
+            else -> 0.25f // Max
+        }
+        
+        var bitrate = (pixelsPerSec * multiplier).toInt()
+        
+        // Caps (to avoid absolute insanity on 4K Max)
+        val maxCap = when (level) {
+            0 -> 10_000_000
+            1 -> 20_000_000
+            else -> 50_000_000
+        }
+        if (bitrate > maxCap) bitrate = maxCap
+        if (bitrate < 1_000_000) bitrate = 1_000_000 // floor 1mbps
+        
+        return bitrate
     }
 
     fun setBokehEnabled(enabled: Boolean) {
@@ -298,24 +353,11 @@ class CameraService : LifecycleService() {
         }
     }
 
-    fun setBlurIntensity(intensity: Float) {
-        val clamped = intensity.coerceIn(1f, 15f)
-        glHandler?.post {
-            textureRenderer?.blurIntensity = clamped
-        }
-        getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
-            .edit().putFloat("blurIntensity", clamped).apply()
-    }
-
     fun getTargetResolutionWidth() = targetResolutionWidth
     fun getTargetFps() = targetFps
     fun isBokehEnabled() = isBokehEnabled
-    fun isUsingGpuBlur() = isUsingGpuBlur
     fun isBokehAvailable() = isBokehAvailableForCurrentCamera
-    fun getBlurIntensity(): Float {
-        val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
-        return prefs.getFloat("blurIntensity", 5f)
-    }
+
     fun getVideoBitrate(): Int {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
         return prefs.getInt("videoBitrate", 15_000_000)
@@ -396,13 +438,76 @@ class CameraService : LifecycleService() {
     /**
      * Discover all available cameras and build the selection list.
      */
+
+    private fun check4KSupport(chars: android.hardware.camera2.CameraCharacteristics): Boolean {
+        val map = chars.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+        return sizes?.any { it.width >= 3840 && it.height >= 2160 } ?: false
+    }
+
     private fun discoverCameras() {
         val provider = cameraProvider ?: return
-        availableCameraInfoList = provider.availableCameraInfos
-        Log.i(TAG, "Discovered ${availableCameraInfoList.size} cameras")
+        val options = mutableListOf<CameraOption>()
+        val cameraManager = getSystemService(android.content.Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+
+        provider.availableCameraInfos.forEach { logicalInfo ->
+            val logicalFacing = try {
+                when (logicalInfo.lensFacing) {
+                    androidx.camera.core.CameraSelector.LENS_FACING_FRONT -> "Frontal"
+                    androidx.camera.core.CameraSelector.LENS_FACING_BACK -> "Traseira"
+                    else -> "Externa"
+                }
+            } catch (e: Exception) { "Câmera" }
+
+            try {
+                val camera2Info = androidx.camera.camera2.interop.Camera2CameraInfo.from(logicalInfo)
+                val logicalId = camera2Info.cameraId
+                
+                val chars = cameraManager.getCameraCharacteristics(logicalId)
+                val physicalIds = chars.physicalCameraIds
+
+                // Add the logical camera itself
+                val logicalSupports4K = check4KSupport(chars)
+                options.add(CameraOption("$logicalFacing Principal (Auto)", logicalInfo, null, null, logicalSupports4K))
+
+                if (physicalIds.isNotEmpty()) {
+                    for (physId in physicalIds) {
+                        val physChars = cameraManager.getCameraCharacteristics(physId)
+                        val focalLengths = physChars.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                        var lensType = "Lente $physId"
+                        var zoomRatio = 1.0f
+                        
+                        if (focalLengths != null && focalLengths.isNotEmpty()) {
+                            val fl = focalLengths[0]
+                            when {
+                                fl < 3.0f -> {
+                                    lensType = "Ultrawide"
+                                    zoomRatio = 0.6f
+                                }
+                                fl > 6.0f -> {
+                                    lensType = "Telephoto"
+                                    zoomRatio = 2.5f
+                                }
+                                else -> {
+                                    lensType = "Principal"
+                                    zoomRatio = 1.0f
+                                }
+                            }
+                        }
+                        val physSupports4K = check4KSupport(physChars)
+                        options.add(CameraOption("$logicalFacing $lensType", logicalInfo, physId, zoomRatio, physSupports4K))
+                    }
+                }
+            } catch (e: Exception) {
+                options.add(CameraOption(logicalFacing, logicalInfo, null))
+            }
+        }
+
+        availableCameraOptions = options
+        Log.i(TAG, "Discovered ${availableCameraOptions.size} camera options")
 
         // Validate saved index
-        if (selectedCameraIndex >= availableCameraInfoList.size) {
+        if (selectedCameraIndex >= availableCameraOptions.size) {
             selectedCameraIndex = 0
         }
 
@@ -416,36 +521,7 @@ class CameraService : LifecycleService() {
     /**
      * Generate a human-readable name for a camera lens.
      */
-    private fun getCameraDisplayName(info: CameraInfo?, index: Int): String {
-        if (info == null) return "Câmera $index"
 
-        val facing = try {
-            val lensFacing = info.lensFacing
-            when (lensFacing) {
-                CameraSelector.LENS_FACING_FRONT -> "Frontal"
-                CameraSelector.LENS_FACING_BACK -> "Traseira"
-                else -> "Câmera"
-            }
-        } catch (e: Exception) {
-            "Câmera"
-        }
-
-        // Try to identify ultra-wide, wide, telephoto by intrinsic zoom ratio
-        val zoomState = info.zoomState.value
-        val minZoom = zoomState?.minZoomRatio ?: 1f
-
-        val lensType = when {
-            minZoom < 0.7f -> "Ultra-Wide"
-            minZoom > 1.5f -> "Telephoto"
-            else -> ""
-        }
-
-        return if (lensType.isNotEmpty()) {
-            "$facing ($lensType)"
-        } else {
-            "$facing ${index + 1}"
-        }
-    }
 
     // ==================== EGL Pipeline ====================
 
@@ -509,9 +585,6 @@ class CameraService : LifecycleService() {
         val renderer = TextureRenderer()
         renderer.init()
         textureRenderer = renderer
-
-        // Restore blur intensity from prefs
-        renderer.blurIntensity = getBlurIntensity()
 
         // Create display EGL surface
         displaySurface?.let {
@@ -731,25 +804,15 @@ class CameraService : LifecycleService() {
             // Use hardware Bokeh
             Log.i(TAG, "Bokeh (Portrait) mode available, using hardware")
             cameraSelector = extMgr.getExtensionEnabledCameraSelector(cameraSelector, ExtensionMode.BOKEH)
-            isUsingGpuBlur = false
-            glHandler?.post { textureRenderer?.isBlurEnabled = false }
-        } else if (isBokehEnabled && !isBokehAvailableForCurrentCamera) {
-            // Fallback to GPU blur
-            Log.i(TAG, "Bokeh not available for this camera, using GPU blur fallback")
-            isUsingGpuBlur = true
-            glHandler?.post { textureRenderer?.isBlurEnabled = true }
         } else {
             // No blur
             Log.i(TAG, "Blur/Bokeh disabled")
-            isUsingGpuBlur = false
-            glHandler?.post { textureRenderer?.isBlurEnabled = false }
         }
 
         // Notify UI about blur mode
         Handler(Looper.getMainLooper()).post {
             val mode = when {
                 isBokehEnabled && isBokehAvailableForCurrentCamera -> "Retrato (Hardware)"
-                isBokehEnabled && isUsingGpuBlur -> "Desfoque (GPU)"
                 else -> "Desativado"
             }
             onBlurModeChanged?.invoke(mode)
@@ -757,8 +820,20 @@ class CameraService : LifecycleService() {
 
         try {
             provider.unbindAll()
-            camera = provider.bindToLifecycle(this, cameraSelector, preview)
+            val newCamera = provider.bindToLifecycle(this, cameraSelector, preview)
+            camera = newCamera
             Log.i(TAG, "Camera bound: ${getCameraLabel()}")
+            
+            val isXiaomi = android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)
+            
+            if (isXiaomi) {
+                // Force Xiaomi hardware to switch physical lens using zoom ratio
+                val selectedOption = availableCameraOptions.getOrNull(selectedCameraIndex)
+                if (selectedOption?.targetZoomRatio != null) {
+                    newCamera.cameraControl.setZoomRatio(selectedOption.targetZoomRatio)
+                    Log.i(TAG, "Xiaomi detected: Applied forced zoom ratio: ${selectedOption.targetZoomRatio}")
+                }
+            }
         } catch (exc: Exception) {
             Log.e(TAG, "Use case binding failed", exc)
             // If binding fails (e.g., resolution not supported), try fallback
@@ -775,21 +850,26 @@ class CameraService : LifecycleService() {
      * Build a CameraSelector from the selected camera index.
      */
     private fun buildCameraSelector(): CameraSelector {
-        if (availableCameraInfoList.isEmpty()) {
+        if (availableCameraOptions.isEmpty()) {
             return CameraSelector.DEFAULT_BACK_CAMERA
         }
 
-        val selectedInfo = availableCameraInfoList.getOrNull(selectedCameraIndex)
-        if (selectedInfo == null) {
+        val selectedOption = availableCameraOptions.getOrNull(selectedCameraIndex)
+        if (selectedOption == null) {
             selectedCameraIndex = 0
             return CameraSelector.DEFAULT_BACK_CAMERA
         }
 
-        return CameraSelector.Builder()
-            .addCameraFilter { cameraInfos ->
-                cameraInfos.filter { it == selectedInfo }
-            }
-            .build()
+        val builder = CameraSelector.Builder()
+            .requireLensFacing(selectedOption.logicalInfo.lensFacing)
+
+        val isXiaomi = android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)
+        if (!isXiaomi && selectedOption.physicalId != null) {
+            // For Samsung and others, set physical ID natively.
+            builder.setPhysicalCameraId(selectedOption.physicalId)
+        }
+        
+        return builder.build()
     }
 
     // ==================== Notification ====================

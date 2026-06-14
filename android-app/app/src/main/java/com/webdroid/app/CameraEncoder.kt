@@ -127,16 +127,21 @@ class CameraEncoder {
         releaseEncoder()
 
         try {
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+            
+            val capabilities = codec.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+            val maxSupportedBitrate = capabilities.videoCapabilities.bitrateRange.upper
+            val finalBitrate = if (currentBitrate > maxSupportedBitrate) maxSupportedBitrate else currentBitrate
+
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height)
-            // Surface mode — MediaCodec receives frames directly from EGL rendering
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            format.setInteger(MediaFormat.KEY_BIT_RATE, currentBitrate) 
+            format.setInteger(MediaFormat.KEY_BIT_RATE, finalBitrate) 
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, currentFps)
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             format.setInteger(MediaFormat.KEY_LATENCY, 0)
             format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
 
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_HEVC)
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
 
             // createInputSurface() must be called AFTER configure() but BEFORE start()
@@ -148,7 +153,7 @@ class CameraEncoder {
             inputSurface = surface
             mediaCodec = codec
 
-            Log.i(TAG, "HEVC Encoder initialized (Surface mode): ${width}x${height}, ${currentBitrate/1_000_000} Mbps")
+            Log.i(TAG, "HEVC Encoder initialized (Surface mode): ${width}x${height}, ${finalBitrate/1_000_000} Mbps")
             return surface
         } catch (e: Exception) {
             Log.e(TAG, "Failed to init encoder", e)
@@ -186,7 +191,11 @@ class CameraEncoder {
                     Log.i(TAG, "Encoder format changed: ${codec.outputFormat}")
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error draining encoder", e)
+                if (e !is java.net.SocketException && e !is java.io.IOException) {
+                    Log.e(TAG, "MediaCodec or Encoder error", e)
+                } else {
+                    Log.i(TAG, "Client disconnected cleanly")
+                }
                 isStreaming = false
                 try {
                     codec.stop()
