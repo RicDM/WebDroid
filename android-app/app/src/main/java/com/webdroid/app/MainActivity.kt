@@ -40,6 +40,27 @@ class MainActivity : AppCompatActivity() {
             // Give the service our SurfaceView so it can render camera frames
             cameraService?.setSurfaceView(viewBinding.viewFinder)
 
+            // Setup connection listener
+            cameraService?.connectionListener = { connected ->
+                runOnUiThread {
+                    if (connected) {
+                        viewBinding.tvStatus.text = "Conectado!"
+                        viewBinding.overlayConnection.animate().alpha(0f).setDuration(500).withEndAction {
+                            viewBinding.overlayConnection.visibility = android.view.View.GONE
+                        }.start()
+                    } else {
+                        viewBinding.overlayConnection.visibility = android.view.View.VISIBLE
+                        viewBinding.tvStatus.text = "Aguardando Conexão..."
+                        viewBinding.overlayConnection.animate().alpha(1f).setDuration(500).start()
+                    }
+                }
+            }
+            
+            // Set initial state
+            if (cameraService?.isClientConnected == true) {
+                viewBinding.overlayConnection.visibility = android.view.View.GONE
+            }
+
             // Listen for camera changes
             cameraService?.onCameraChanged = { cameraLabel, resolution ->
                 runOnUiThread {

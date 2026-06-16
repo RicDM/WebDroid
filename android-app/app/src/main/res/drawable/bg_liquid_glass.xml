@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#700A0A0A" /> <!-- Dark translucent fill -->
+    <corners android:radius="24dp" />
+    <stroke android:width="0.5dp" android:color="#40FFFFFF" /> <!-- Thin glass reflection stroke -->
+</shape>

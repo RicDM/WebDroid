@@ -26,7 +26,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Tentando conectar ao Android em {}...", addr);
         
         let mut socket = match TcpStream::connect(&addr).await {
-            Ok(s) => s,
+            Ok(s) => {
+                s
+            },
             Err(e) => {
                 println!("Aguardando o app Android... ({})", e);
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -35,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         
         println!("Conectado com sucesso ao Android!");
-
+        let mut notified = false;
         let mut child = Command::new("gst-launch-1.0")
             .arg("-v")
             .arg("fdsrc")
@@ -68,6 +70,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     break;
                 }
                 Ok(n) => {
+                    if !notified {
+                        notified = true;
+                        println!("Fluxo de vídeo recebido, notificando!");
+                        let _ = Command::new("notify-send")
+                            .arg("-a")
+                            .arg("WebDroid")
+                            .arg("-i")
+                            .arg("camera-web")
+                            .arg("WebDroid: Celular Conectado com Sucesso!")
+                            .status();
+                    }
                     use std::io::Write;
                     if let Err(e) = stdin.write_all(&buf[..n]) {
                         println!("Erro ao escrever no GStreamer: {}", e);

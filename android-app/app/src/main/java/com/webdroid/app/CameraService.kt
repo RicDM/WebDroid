@@ -56,6 +56,9 @@ import kotlinx.coroutines.launch
  *   - Dynamic resolution/FPS/bitrate control
  */
 class CameraService : LifecycleService() {
+    var connectionListener: ((Boolean) -> Unit)? = null
+    var isClientConnected: Boolean = false
+        private set
 
     private val binder = LocalBinder()
     private val cameraEncoder = CameraEncoder()
@@ -133,7 +136,10 @@ class CameraService : LifecycleService() {
         acquireWakeLock()
 
         cameraEncoder.onClientConnected = {
+            isClientConnected = true
+            Handler(Looper.getMainLooper()).post { connectionListener?.invoke(true) }
             glHandler?.post {
+
                 if (cameraWidth > 0 && cameraHeight > 0) {
                     cameraEncoder.setFps(targetFps)
                     val encoderSurface = cameraEncoder.initEncoder(cameraWidth, cameraHeight)
@@ -147,6 +153,8 @@ class CameraService : LifecycleService() {
         }
 
         cameraEncoder.onClientDisconnected = {
+            isClientConnected = false
+            Handler(Looper.getMainLooper()).post { connectionListener?.invoke(false) }
             glHandler?.post {
                 destroyEglSurface(encoderEglSurface)
                 encoderEglSurface = null
@@ -646,30 +654,33 @@ class CameraService : LifecycleService() {
                 EGL14.eglSwapBuffers(display, surface)
             }
 
+
+
             // Render to display surface (if available)
             displayEglSurface?.let { surface ->
-                EGL14.eglMakeCurrent(display, surface, surface, eglContext)
-                
-                // Calculate letterboxed viewport to avoid distortion on the phone screen
-                val viewRatio = displayWidth.toFloat() / displayHeight.coerceAtLeast(1)
-                val camRatio = cameraWidth.toFloat() / cameraHeight.coerceAtLeast(1)
-                
-                var vpWidth = displayWidth
-                var vpHeight = displayHeight
-                var vpX = 0
-                var vpY = 0
+                if (isClientConnected) {
+                    EGL14.eglMakeCurrent(display, surface, surface, eglContext)
+                    
+                    val camRatio = cameraWidth.toFloat() / cameraHeight.toFloat()
+                    val viewRatio = displayWidth.toFloat() / displayHeight.toFloat()
+                    var vpX = 0
+                    var vpY = 0
+                    var vpWidth = displayWidth
+                    var vpHeight = displayHeight
 
-                if (viewRatio > camRatio) {
-                    vpWidth = (displayHeight * camRatio).toInt()
-                    vpX = (displayWidth - vpWidth) / 2
-                } else {
-                    vpHeight = (displayWidth / camRatio).toInt()
-                    vpY = (displayHeight - vpHeight) / 2
+                    if (viewRatio > camRatio) {
+                        vpWidth = (displayHeight * camRatio).toInt()
+                        vpX = (displayWidth - vpWidth) / 2
+                    } else {
+                        vpHeight = (displayWidth / camRatio).toInt()
+                        vpY = (displayHeight - vpHeight) / 2
+                    }
+
+                    textureRenderer?.draw(cameraOesTextureId, stMatrix, vpX, vpY, vpWidth, vpHeight)
+                    EGL14.eglSwapBuffers(display, surface)
                 }
-
-                textureRenderer?.draw(cameraOesTextureId, stMatrix, vpX, vpY, vpWidth, vpHeight)
-                EGL14.eglSwapBuffers(display, surface)
             }
+
         } catch (e: Exception) {
             Log.e(TAG, "Error rendering frame", e)
         }
