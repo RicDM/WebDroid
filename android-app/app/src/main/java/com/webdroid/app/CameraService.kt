@@ -385,6 +385,17 @@ class CameraService : LifecycleService() {
         cameraEncoder.setVideoBitrate(savedBitrate)
     }
 
+
+    fun getSavedZoomRatioForCurrentCamera(): Float {
+        val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
+        return prefs.getFloat("zoom_ratio_$selectedCameraIndex", -1f)
+    }
+
+    fun saveZoomRatioForCurrentCamera(ratio: Float) {
+        val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
+        prefs.edit().putFloat("zoom_ratio_$selectedCameraIndex", ratio).apply()
+    }
+
     private fun saveSettings() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
         prefs.edit().apply {
@@ -835,14 +846,18 @@ class CameraService : LifecycleService() {
             camera = newCamera
             Log.i(TAG, "Camera bound: ${getCameraLabel()}")
             
-            val isXiaomi = android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)
-            
-            if (isXiaomi) {
-                // Force Xiaomi hardware to switch physical lens using zoom ratio
-                val selectedOption = availableCameraOptions.getOrNull(selectedCameraIndex)
-                if (selectedOption?.targetZoomRatio != null) {
-                    newCamera.cameraControl.setZoomRatio(selectedOption.targetZoomRatio)
-                    Log.i(TAG, "Xiaomi detected: Applied forced zoom ratio: ${selectedOption.targetZoomRatio}")
+            val savedZoom = getSavedZoomRatioForCurrentCamera()
+            if (savedZoom > 0f) {
+                newCamera.cameraControl.setZoomRatio(savedZoom)
+                Log.i(TAG, "Applied saved user zoom ratio: $savedZoom")
+            } else {
+                val isXiaomi = android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)
+                if (isXiaomi) {
+                    val selectedOption = availableCameraOptions.getOrNull(selectedCameraIndex)
+                    if (selectedOption?.targetZoomRatio != null) {
+                        newCamera.cameraControl.setZoomRatio(selectedOption.targetZoomRatio)
+                        Log.i(TAG, "Xiaomi detected: Applied forced zoom ratio: ${selectedOption.targetZoomRatio}")
+                    }
                 }
             }
         } catch (exc: Exception) {

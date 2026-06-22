@@ -133,6 +133,12 @@ class MainActivity : AppCompatActivity() {
                     cameraControl.setZoomRatio(currentZoomRatio * delta)
                     return true
                 }
+
+                override fun onScaleEnd(detector: android.view.ScaleGestureDetector) {
+                    val cameraInfo = cameraService?.camera?.cameraInfo ?: return
+                    val finalZoomRatio = cameraInfo.zoomState.value?.zoomRatio ?: 1f
+                    cameraService?.saveZoomRatioForCurrentCamera(finalZoomRatio)
+                }
             })
 
         viewBinding.viewFinder.setOnTouchListener { v, event ->
