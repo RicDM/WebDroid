@@ -256,6 +256,14 @@ cd "$APP_DIR"
 sudo -u "$REAL_USER" cargo build --release 2>&1 | tail -3
 print_ok "Receptor compilado com sucesso."
 
+# Copia o backend compilado para o binário do usuário
+mkdir -p "${USER_HOME}/.local/bin"
+killall webdroid-backend 2>/dev/null || true
+cp target/release/desktop-receiver "${USER_HOME}/.local/bin/webdroid-backend"
+chown "$REAL_USER":"$REAL_USER" "${USER_HOME}/.local/bin/webdroid-backend"
+chmod +x "${USER_HOME}/.local/bin/webdroid-backend"
+print_ok "Backend instalado em ~/.local/bin/webdroid-backend"
+
 # ─────────────────────────────────────────────
 # Cria wrapper e atalho .desktop
 # ─────────────────────────────────────────────
@@ -266,6 +274,10 @@ mkdir -p "${USER_HOME}/.local/bin"
 
 cat << EOF > "$WRAPPER_SCRIPT"
 #!/bin/bash
+# Redireciona as portas TCP via ADB para a comunicação USB
+adb forward tcp:54321 tcp:54321 2>/dev/null || true
+adb forward tcp:54322 tcp:54322 2>/dev/null || true
+
 cd "$APP_DIR" || exit 1
 exec python3 tray_app.py
 EOF

@@ -163,6 +163,18 @@ class CameraService : LifecycleService() {
                         "TOGGLE_BOKEH" -> {
                             setBokehEnabled(!isBokehEnabled())
                         }
+                        "GET_CAMERAS" -> {
+                            val names = getAvailableCameraNames().joinToString(";")
+                            cameraEncoder.sendCommandReply("REPLY:CAMERAS:${names}")
+                        }
+                        "SET_CAMERA" -> {
+                            if (parts.size == 3) {
+                                val idx = parts[2].toIntOrNull()
+                                if (idx != null) {
+                                    Handler(Looper.getMainLooper()).post { selectCamera(idx) }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -596,6 +608,7 @@ class CameraService : LifecycleService() {
 
         // Notify UI
         val names = getAvailableCameraNames()
+        cameraEncoder.sendCommandReply("REPLY:CAMERAS:${names.joinToString(";")}")
         Handler(Looper.getMainLooper()).post {
             onCamerasDiscovered?.invoke(names)
         }

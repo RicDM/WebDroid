@@ -46,23 +46,30 @@ async fn main() {
                .arg("video/x-raw,format=I420")
                .arg("!");
                
-            let has_video10 = std::path::Path::new("/dev/video10").exists();
+            let has_video10 = std::path::Path::new("/dev/video3").exists();
             let sink_dev = if has_video10 { "v4l2sink" } else { "fakesink" };
             
             if preview_enabled {
                 cmd.arg("tee").arg("name=t")
                    .arg("t.").arg("!").arg("queue").arg("max-size-buffers=1").arg("leaky=downstream").arg("!").arg(sink_dev);
-                if has_video10 { cmd.arg("device=/dev/video10").arg("sync=false"); }
+                if has_video10 { cmd.arg("device=/dev/video3").arg("sync=false"); }
                 cmd.arg("t.").arg("!").arg("queue").arg("max-size-buffers=1").arg("leaky=downstream").arg("!").arg("autovideosink").arg("sync=false");
             } else {
                 cmd.arg(sink_dev);
-                if has_video10 { cmd.arg("device=/dev/video10").arg("sync=false"); }
+                if has_video10 { cmd.arg("device=/dev/video3").arg("sync=false"); }
             }
             
             gstreamer_child = cmd.spawn().ok();
 
+            use tokio::io::AsyncBufReadExt;
+            let mut reader_lines = tokio::io::BufReader::new(reader).lines();
             loop {
                 tokio::select! {
+                    Ok(Some(line)) = reader_lines.next_line() => {
+                        println!("{}", line);
+                        use std::io::Write;
+                        let _ = std::io::stdout().flush();
+                    }
                     msg = rx.recv() => {
                         if let Some(msg) = msg {
                             if msg.starts_with("CMD:PREVIEW:ON") {

@@ -21,12 +21,25 @@ def start_receiver():
             current_process = subprocess.Popen(
                 [RECEIVER_BIN],
                 stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
                 bufsize=1
             )
             print("WebDroid Backend started.")
+            
+            def stdout_reader():
+                while current_process and current_process.poll() is None:
+                    line = current_process.stdout.readline()
+                    if not line: break
+                    line = line.strip()
+                    if line.startswith("REPLY:CAMERAS:"):
+                        cams = line.split(":", 2)[2].split(";")
+                        if settings_win is not None:
+                            GLib.idle_add(settings_win.update_cameras, cams)
+            
+            threading.Thread(target=stdout_reader, daemon=True).start()
+            
         except Exception as e:
             print(f"Failed to start receiver: {e}")
 
@@ -74,6 +87,13 @@ class SettingsWindow(Gtk.Window):
 
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.add(vbox)
+
+        # Camera
+        vbox.pack_start(Gtk.Label(label="Câmera:"), False, False, 0)
+        self.camera_combo = Gtk.ComboBoxText()
+        self.camera_combo.connect("changed", self.on_camera_changed)
+        vbox.pack_start(self.camera_combo, False, False, 0)
+        self.updating_cameras = False
 
         # Resolution
         vbox.pack_start(Gtk.Label(label="Resolução:"), False, False, 0)
@@ -135,6 +155,22 @@ class SettingsWindow(Gtk.Window):
         btn_bokeh.connect("clicked", lambda x: send_cmd("CMD:TOGGLE_BOKEH"))
         vbox.pack_start(btn_bokeh, False, False, 0)
 
+    def update_cameras(self, cameras):
+        self.updating_cameras = True
+        self.camera_combo.remove_all()
+        for i, c in enumerate(cameras):
+            if c.strip():
+                self.camera_combo.append_text(c.strip())
+        if len(cameras) > 0:
+            self.camera_combo.set_active(0)
+        self.updating_cameras = False
+
+    def on_camera_changed(self, combo):
+        if not self.updating_cameras:
+            idx = combo.get_active()
+            if idx >= 0:
+                send_cmd(f"CMD:SET_CAMERA:{idx}")
+
     def on_delete_event(self, widget, event):
         self.hide()
         return True # Stop event propagation so window is not destroyed
@@ -147,6 +183,7 @@ def show_settings(widget):
         settings_win = SettingsWindow()
     settings_win.show_all()
     settings_win.present()
+    send_cmd("CMD:GET_CAMERAS")
 
 def quit_app(widget):
     stop_receiver()

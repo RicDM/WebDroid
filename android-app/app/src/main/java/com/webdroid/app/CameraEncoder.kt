@@ -10,6 +10,7 @@ import android.util.Log
 import android.view.Surface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
@@ -31,6 +32,7 @@ class CameraEncoder {
     @Volatile private var mediaCodec: MediaCodec? = null
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var commandSocket: ServerSocket? = null
+    @Volatile private var commandClientSocket: Socket? = null
     @Volatile private var clientSocket: Socket? = null
     @Volatile private var outputStream: OutputStream? = null
     @Volatile var isStreaming = false
@@ -46,7 +48,25 @@ class CameraEncoder {
     suspend fun startServer() = withContext(Dispatchers.IO) {
         try {
             serverSocket = ServerSocket(54321)
-            Log.i(TAG, "TCP Server started on port 54321")
+            commandSocket = ServerSocket(54322)
+            Log.i(TAG, "TCP Servers started on ports 54321 and 54322")
+
+            launch(Dispatchers.IO) {
+                while (true) {
+                    try {
+                        val cmdClient = commandSocket?.accept() ?: break
+                        commandClientSocket = cmdClient
+                        Log.i(TAG, "Command client connected")
+                        val reader = BufferedReader(InputStreamReader(cmdClient.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            commandListener?.onCommandReceived(line)
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Command socket error", e)
+                    }
+                }
+            }
 
             while (true) {
                 val socket = serverSocket?.accept() ?: break
@@ -151,6 +171,9 @@ class CameraEncoder {
             format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             format.setInteger(MediaFormat.KEY_LATENCY, 0)
             format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            }
 
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
 
@@ -173,6 +196,17 @@ class CameraEncoder {
 
     fun getInputSurface(): Surface? = inputSurface
 
+
+    fun sendCommandReply(msg: String) {
+        try {
+            commandClientSocket?.getOutputStream()?.let { out ->
+                out.write((msg + "\n").toByteArray())
+                out.flush()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error sending reply", e)
+        }
+    }
     private suspend fun drainEncoder() = withContext(Dispatchers.IO) {
         val codec = mediaCodec ?: return@withContext
         val bufferInfo = MediaCodec.BufferInfo()
