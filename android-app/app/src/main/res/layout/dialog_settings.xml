@@ -85,35 +85,24 @@
                     android:textSize="14sp"
                     android:layout_marginBottom="8dp" />
 
-                <com.google.android.material.button.MaterialButtonToggleGroup
-                    android:id="@+id/tgResolution"
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginBottom="16dp"
-                    app:singleSelection="true"
-                    app:selectionRequired="true">
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnRes720"
-                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                        android:layout_width="0dp"
+                    app:boxStrokeColor="#00E5FF"
+                    app:boxBackgroundColor="#1A000000"
+                    app:endIconTint="#DDDDDD"
+                    android:textColorHint="#AAAAAA">
+                    <AutoCompleteTextView
+                        android:id="@+id/spinnerResolution"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="720p" />
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnRes1080"
-                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="1080p" />
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnRes4K"
-                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="4K" />
-                </com.google.android.material.button.MaterialButtonToggleGroup>
+                        android:inputType="none"
+                        android:textColor="#FFFFFF"
+                        android:padding="12dp"
+                        android:background="@null" />
+                </com.google.android.material.textfield.TextInputLayout>
 
                 <TextView
                     android:layout_width="wrap_content"
@@ -123,27 +112,23 @@
                     android:textSize="14sp"
                     android:layout_marginBottom="12dp" />
 
-                <com.google.android.material.button.MaterialButtonToggleGroup
-                    android:id="@+id/tgFps"
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    app:singleSelection="true"
-                    app:selectionRequired="true">
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnFps30"
-                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                        android:layout_width="0dp"
+                    app:boxStrokeColor="#00E5FF"
+                    app:boxBackgroundColor="#1A000000"
+                    app:endIconTint="#DDDDDD"
+                    android:textColorHint="#AAAAAA">
+                    <AutoCompleteTextView
+                        android:id="@+id/spinnerFps"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="30 FPS" />
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnFps60"
-                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="60 FPS" />
-                </com.google.android.material.button.MaterialButtonToggleGroup>
+                        android:inputType="none"
+                        android:textColor="#FFFFFF"
+                        android:padding="12dp"
+                        android:background="@null" />
+                </com.google.android.material.textfield.TextInputLayout>
             </LinearLayout>
 
             <!-- Network & Hardware Group -->

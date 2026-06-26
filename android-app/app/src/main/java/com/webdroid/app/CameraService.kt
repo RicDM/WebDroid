@@ -255,6 +255,26 @@ class CameraService : LifecycleService() {
     /**
      * Returns a list of human-readable camera names for the UI.
      */
+
+    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+    fun getSupportedResolutions(): List<android.util.Size> {
+        val option = availableCameraOptions.getOrNull(selectedCameraIndex) ?: return emptyList()
+        val cam2Info = androidx.camera.camera2.interop.Camera2CameraInfo.from(option.logicalInfo)
+        val map = cam2Info.getCameraCharacteristic(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        // We use ImageFormat.PRIVATE since CameraX uses that under the hood for Video/Preview usually
+        val sizes = map?.getOutputSizes(android.graphics.ImageFormat.PRIVATE) ?: return emptyList()
+        // Sort from lowest to highest
+        return sizes.toList().sortedBy { it.width * it.height }
+    }
+
+    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
+    fun getSupportedFpsRanges(): List<android.util.Range<Int>> {
+        val option = availableCameraOptions.getOrNull(selectedCameraIndex) ?: return emptyList()
+        val cam2Info = androidx.camera.camera2.interop.Camera2CameraInfo.from(option.logicalInfo)
+        val ranges = cam2Info.getCameraCharacteristic(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+        return ranges?.toList() ?: emptyList()
+    }
+
     fun getAvailableCameraNames(): List<String> {
         return availableCameraOptions.map { it.name }
     }
@@ -361,8 +381,6 @@ class CameraService : LifecycleService() {
         }
     }
 
-    fun getTargetResolutionWidth() = targetResolutionWidth
-    fun getTargetFps() = targetFps
     fun isBokehEnabled() = isBokehEnabled
     fun isBokehAvailable() = isBokehAvailableForCurrentCamera
 
@@ -395,6 +413,11 @@ class CameraService : LifecycleService() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
         prefs.edit().putFloat("zoom_ratio_$selectedCameraIndex", ratio).apply()
     }
+
+
+    fun getCurrentTargetResolutionWidth() = targetResolutionWidth
+    fun getCurrentTargetResolutionHeight() = targetResolutionHeight
+    fun getCurrentTargetFps() = targetFps
 
     private fun saveSettings() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)

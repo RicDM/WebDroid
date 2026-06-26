@@ -181,14 +181,12 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.setLayout(dialogWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
 
         val spinnerCamera = view.findViewById<AutoCompleteTextView>(R.id.spinnerCamera)
-        val tgResolution = view.findViewById<MaterialButtonToggleGroup>(R.id.tgResolution)
-        val tgFps = view.findViewById<MaterialButtonToggleGroup>(R.id.tgFps)
+        val spinnerResolution = view.findViewById<AutoCompleteTextView>(R.id.spinnerResolution)
+        val spinnerFps = view.findViewById<AutoCompleteTextView>(R.id.spinnerFps)
         val tgBitrate = view.findViewById<MaterialButtonToggleGroup>(R.id.tgBitrate)
         val switchBokeh = view.findViewById<SwitchMaterial>(R.id.switchBokeh)
         val tvBlurMode = view.findViewById<TextView>(R.id.tvBlurMode)
         val tvBitrateStatus = view.findViewById<TextView>(R.id.tvBitrateStatus)
-
-        val btnRes4K = view.findViewById<android.widget.Button>(R.id.btnRes4K)
 
         cameraService?.let { service ->
             // --- Camera Selector ---
@@ -203,23 +201,65 @@ class MainActivity : AppCompatActivity() {
                     spinnerCamera.setText(cameraNames[currentIndex], false)
                 }
 
-                spinnerCamera.setOnItemClickListener { _, _, position, _ ->
-                    service.selectCamera(position)
-                    updateBlurModeUI(service, switchBokeh, tvBlurMode)
-                    updateDynamicUI(service, btnRes4K, tgResolution, tvBitrateStatus)
+
+            }
+
+            // --- Dynamic Resolution ---
+            val resolutions = service.getSupportedResolutions()
+            val resStrings = resolutions.map { "${it.width}x${it.height}" }
+            if (resStrings.isNotEmpty()) {
+                val resAdapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, resStrings)
+                spinnerResolution.setAdapter(resAdapter)
+                
+                // Find current selection
+                val currentResString = "${service.getCurrentTargetResolutionWidth()}x${service.getCurrentTargetResolutionHeight()}"
+                val resIndex = resStrings.indexOf(currentResString)
+                if (resIndex != -1) {
+                    spinnerResolution.setText(resStrings[resIndex], false)
+                } else {
+                    // Default to the first (usually smallest) if current not found, or closest
+                    spinnerResolution.setText(resStrings.last(), false)
+                    service.setTargetResolution(resolutions.last().width, resolutions.last().height)
+                }
+
+                spinnerResolution.setOnItemClickListener { _, _, position, _ ->
+                    val selectedRes = resolutions[position]
+                    service.setTargetResolution(selectedRes.width, selectedRes.height)
                 }
             }
 
-            // --- Resolution ---
-            tgResolution.check(when (service.getTargetResolutionWidth()) {
-                1280 -> R.id.btnRes720
-                3840 -> R.id.btnRes4K
-                else -> R.id.btnRes1080
-            })
+            // --- Dynamic FPS ---
+            val fpsRanges = service.getSupportedFpsRanges()
+            // We usually care about the upper bound (e.g. 30, 60, 120)
+            val fpsStrings = fpsRanges.map { "${it.upper} FPS" }.distinct()
+            if (fpsStrings.isNotEmpty()) {
+                val fpsAdapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, fpsStrings)
+                spinnerFps.setAdapter(fpsAdapter)
+                
+                val currentFpsString = "${service.getCurrentTargetFps()} FPS"
+                val fpsIndex = fpsStrings.indexOf(currentFpsString)
+                if (fpsIndex != -1) {
+                    spinnerFps.setText(fpsStrings[fpsIndex], false)
+                } else {
+                    spinnerFps.setText(fpsStrings.first(), false)
+                    service.setTargetFps(fpsRanges.first().upper)
+                }
 
-            // --- FPS ---
-            tgFps.check(if (service.getTargetFps() == 60) R.id.btnFps60 else R.id.btnFps30)
+                spinnerFps.setOnItemClickListener { _, _, position, _ ->
+                    // Just parsing the string back for simplicity, or matching index
+                    val upperStr = fpsStrings[position].replace(" FPS", "")
+                    service.setTargetFps(upperStr.toInt())
+                }
+            }
             
+            // Re-populate on camera switch
+            spinnerCamera.setOnItemClickListener { _, _, position, _ ->
+                service.selectCamera(position)
+                // Dismiss dialog and reopen to refresh capabilities easily, or just update adapters.
+                // For simplicity, we just close the dialog. The user can reopen to see new limits.
+                dialog.dismiss()
+            }
+
             // --- Bitrate ---
             val bitrate = service.getBitrateLevel()
             tgBitrate.check(when (bitrate) {
@@ -231,30 +271,10 @@ class MainActivity : AppCompatActivity() {
             // --- Bokeh / Blur ---
             switchBokeh.isChecked = service.isBokehEnabled()
             updateBlurModeUI(service, switchBokeh, tvBlurMode)
-            updateDynamicUI(service, btnRes4K, tgResolution, tvBitrateStatus)
+            // We removed dynamic UI update for 4K button, handled automatically via resolution lists
         }
 
         // Set listeners
-        tgResolution.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (isChecked) {
-                when (checkedId) {
-                    R.id.btnRes720 -> cameraService?.setTargetResolution(1280, 720)
-                    R.id.btnRes1080 -> cameraService?.setTargetResolution(1920, 1080)
-                    R.id.btnRes4K -> cameraService?.setTargetResolution(3840, 2160)
-                }
-                cameraService?.let { updateDynamicUI(it, btnRes4K, tgResolution, tvBitrateStatus) }
-            }
-        }
-
-        tgFps.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (isChecked) {
-                when (checkedId) {
-                    R.id.btnFps30 -> cameraService?.setTargetFps(30)
-                    R.id.btnFps60 -> cameraService?.setTargetFps(60)
-                }
-                cameraService?.let { updateDynamicUI(it, btnRes4K, tgResolution, tvBitrateStatus) }
-            }
-        }
 
         tgBitrate.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (isChecked) {
@@ -263,44 +283,19 @@ class MainActivity : AppCompatActivity() {
                     R.id.btnBitrateMedium -> cameraService?.setVideoBitrateLevel(1)
                     R.id.btnBitrateHigh -> cameraService?.setVideoBitrateLevel(2)
                 }
-                cameraService?.let { updateDynamicUI(it, btnRes4K, tgResolution, tvBitrateStatus) }
             }
         }
 
         switchBokeh.setOnCheckedChangeListener { _, isChecked ->
             cameraService?.setBokehEnabled(isChecked)
             view.postDelayed({
-                val btnRes4K = view.findViewById<android.widget.Button>(R.id.btnRes4K)
-
-        cameraService?.let { service ->
+                cameraService?.let { service ->
                     updateBlurModeUI(service, switchBokeh, tvBlurMode)
                 }
             }, 500)
         }
 
         dialog.show()
-    }
-
-    private fun updateDynamicUI(
-        service: CameraService, 
-        btnRes4K: android.widget.Button,
-        tgResolution: com.google.android.material.button.MaterialButtonToggleGroup,
-        tvBitrateStatus: android.widget.TextView
-    ) {
-        val supports4K = service.doesCurrentCameraSupport4K()
-        if (supports4K) {
-            btnRes4K.visibility = android.view.View.VISIBLE
-        } else {
-            btnRes4K.visibility = android.view.View.GONE
-            if (service.getTargetResolutionWidth() == 3840) {
-                // Fallback to 1080p if 4K was selected but is not supported on this lens
-                service.setTargetResolution(1920, 1080)
-                tgResolution.check(R.id.btnRes1080)
-            }
-        }
-        
-        val estMbps = service.getCurrentEstimatedBitrateMbps()
-        tvBitrateStatus.text = "Consumo Estimado: ~${String.format("%.1f", estMbps)} Mbps"
     }
 
     private fun updateBlurModeUI(service: CameraService, switchBokeh: SwitchMaterial, tvBlurMode: TextView) {
