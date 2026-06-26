@@ -30,6 +30,7 @@ class CameraEncoder {
 
     @Volatile private var mediaCodec: MediaCodec? = null
     @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var commandSocket: ServerSocket? = null
     @Volatile private var clientSocket: Socket? = null
     @Volatile private var outputStream: OutputStream? = null
     @Volatile var isStreaming = false
@@ -234,6 +235,8 @@ class CameraEncoder {
             outputStream?.close()
             clientSocket?.close()
             serverSocket?.close()
+            commandSocket?.close()
+            commandSocket = null
         } catch (e: Exception) {
             Log.e(TAG, "Error stopping server", e)
         }

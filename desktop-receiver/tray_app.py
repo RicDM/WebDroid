@@ -6,92 +6,188 @@ import threading
 import time
 
 import gi
-gi.require_version('Gtk', '3.0')
-gi.require_version('AppIndicator3', '0.1')
+gi.require_version("Gtk", "3.0")
+gi.require_version("AppIndicator3", "0.1")
 from gi.repository import Gtk, AppIndicator3, GLib
 
-RECEIVER_BIN = os.path.join(os.path.dirname(__file__), "target", "release", "desktop-receiver")
+RECEIVER_BIN = os.path.expanduser("~/.local/bin/webdroid-backend")
 current_process = None
+preview_enabled = False
 
 def start_receiver():
     global current_process
     if current_process is None or current_process.poll() is not None:
         try:
-            log_path = os.path.join(os.path.dirname(__file__), "receiver.log")
-            log_file = open(log_path, "a")
-            log_file.write("\n--- Starting WebDroid Receiver ---\n")
-            log_file.flush()
-            # Run the rust receiver in the background
             current_process = subprocess.Popen(
                 [RECEIVER_BIN],
-                stdout=log_file,
-                stderr=log_file,
-                start_new_session=True
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1
             )
-            print("WebDroid Receiver started.")
+            print("WebDroid Backend started.")
         except Exception as e:
             print(f"Failed to start receiver: {e}")
 
 def stop_receiver():
     global current_process
     if current_process is not None and current_process.poll() is None:
-        current_process.terminate()
         try:
+            current_process.stdin.write("QUIT\n")
+            current_process.stdin.flush()
             current_process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
+        except:
             current_process.kill()
         current_process = None
-        print("WebDroid Receiver stopped.")
+        print("WebDroid Backend stopped.")
+
+def send_cmd(cmd):
+    global current_process
+    if current_process is not None and current_process.poll() is None:
+        try:
+            current_process.stdin.write(f"{cmd}\n")
+            current_process.stdin.flush()
+            print(f"Sent: {cmd}")
+        except Exception as e:
+            print(f"Error sending command: {e}")
+
+def toggle_preview(widget):
+    global preview_enabled
+    preview_enabled = not preview_enabled
+    if preview_enabled:
+        send_cmd("CMD:PREVIEW:ON")
+        widget.set_label("Desligar Preview")
+    else:
+        send_cmd("CMD:PREVIEW:OFF")
+        widget.set_label("Ligar Preview")
+
+class SettingsWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="WebDroid Configs")
+        self.set_default_size(300, 300)
+        self.set_border_width(10)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        
+        # When closed, we just hide instead of destroying
+        self.connect("delete-event", self.on_delete_event)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.add(vbox)
+
+        # Resolution
+        vbox.pack_start(Gtk.Label(label="Resolução:"), False, False, 0)
+        hbox_res = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        
+        btn_480 = Gtk.Button(label="480p")
+        btn_480.connect("clicked", lambda x: send_cmd("CMD:SET_RES:640:480"))
+        hbox_res.pack_start(btn_480, True, True, 0)
+
+        btn_720 = Gtk.Button(label="720p")
+        btn_720.connect("clicked", lambda x: send_cmd("CMD:SET_RES:1280:720"))
+        hbox_res.pack_start(btn_720, True, True, 0)
+
+        btn_1080 = Gtk.Button(label="1080p")
+        btn_1080.connect("clicked", lambda x: send_cmd("CMD:SET_RES:1920:1080"))
+        hbox_res.pack_start(btn_1080, True, True, 0)
+
+        btn_4k = Gtk.Button(label="4K")
+        btn_4k.connect("clicked", lambda x: send_cmd("CMD:SET_RES:3840:2160"))
+        hbox_res.pack_start(btn_4k, True, True, 0)
+
+        vbox.pack_start(hbox_res, False, False, 0)
+        
+        # FPS
+        vbox.pack_start(Gtk.Label(label="FPS:"), False, False, 0)
+        hbox_fps = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+
+        btn_30 = Gtk.Button(label="30 FPS")
+        btn_30.connect("clicked", lambda x: send_cmd("CMD:SET_FPS:30"))
+        hbox_fps.pack_start(btn_30, True, True, 0)
+
+        btn_60 = Gtk.Button(label="60 FPS")
+        btn_60.connect("clicked", lambda x: send_cmd("CMD:SET_FPS:60"))
+        hbox_fps.pack_start(btn_60, True, True, 0)
+
+        vbox.pack_start(hbox_fps, False, False, 0)
+
+        # Bitrate
+        vbox.pack_start(Gtk.Label(label="Bitrate:"), False, False, 0)
+        hbox_bit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+
+        btn_low = Gtk.Button(label="Low")
+        btn_low.connect("clicked", lambda x: send_cmd("CMD:SET_BITRATE:0"))
+        hbox_bit.pack_start(btn_low, True, True, 0)
+
+        btn_med = Gtk.Button(label="Med")
+        btn_med.connect("clicked", lambda x: send_cmd("CMD:SET_BITRATE:1"))
+        hbox_bit.pack_start(btn_med, True, True, 0)
+
+        btn_high = Gtk.Button(label="High")
+        btn_high.connect("clicked", lambda x: send_cmd("CMD:SET_BITRATE:2"))
+        hbox_bit.pack_start(btn_high, True, True, 0)
+
+        vbox.pack_start(hbox_bit, False, False, 0)
+
+        # Bokeh
+        vbox.pack_start(Gtk.Label(label="Efeitos:"), False, False, 0)
+        btn_bokeh = Gtk.Button(label="Ligar/Desligar Bokeh")
+        btn_bokeh.connect("clicked", lambda x: send_cmd("CMD:TOGGLE_BOKEH"))
+        vbox.pack_start(btn_bokeh, False, False, 0)
+
+    def on_delete_event(self, widget, event):
+        self.hide()
+        return True # Stop event propagation so window is not destroyed
+
+settings_win = None
+
+def show_settings(widget):
+    global settings_win
+    if settings_win is None:
+        settings_win = SettingsWindow()
+    settings_win.show_all()
+    settings_win.present()
+
+def quit_app(widget):
+    stop_receiver()
+    Gtk.main_quit()
 
 def build_menu():
     menu = Gtk.Menu()
 
-    item_restart = Gtk.MenuItem(label='Reiniciar Câmera')
-    item_restart.connect('activate', restart_action)
-    menu.append(item_restart)
+    item_settings = Gtk.MenuItem(label="Abrir Configurações")
+    item_settings.connect("activate", show_settings)
+    menu.append(item_settings)
 
-    item_stop = Gtk.MenuItem(label='Parar')
-    item_stop.connect('activate', stop_action)
-    menu.append(item_stop)
+    item_preview = Gtk.MenuItem(label="Ligar Preview")
+    item_preview.connect("activate", toggle_preview)
+    menu.append(item_preview)
     
     separator = Gtk.SeparatorMenuItem()
     menu.append(separator)
 
-    item_quit = Gtk.MenuItem(label='Sair')
-    item_quit.connect('activate', quit_action)
+    item_quit = Gtk.MenuItem(label="Sair")
+    item_quit.connect("activate", quit_app)
     menu.append(item_quit)
 
     menu.show_all()
     return menu
 
-def restart_action(source):
-    stop_receiver()
-    start_receiver()
-
-def stop_action(source):
-    stop_receiver()
-
-def quit_action(source):
-    stop_receiver()
-    Gtk.main_quit()
-
 def main():
-    # Inicia o processo Rust
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    
+    # Start backend
     start_receiver()
 
-    # Cria o indicador
     indicator = AppIndicator3.Indicator.new(
         "webdroid_tray",
-        "camera-web", # Usa o icone padrao do sistema para webcams
+        "camera-web",
         AppIndicator3.IndicatorCategory.APPLICATION_STATUS
     )
-    
     indicator.set_status(AppIndicator3.IndicatorStatus.ACTIVE)
     indicator.set_menu(build_menu())
 
-    # Graceful exit handlers
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
-    
+    print("WebDroid Tray App running...")
     Gtk.main()
 
 if __name__ == "__main__":
