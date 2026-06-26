@@ -12,6 +12,7 @@ from gi.repository import Gtk, AppIndicator3, GLib
 
 RECEIVER_BIN = os.path.expanduser("~/.local/bin/webdroid-backend")
 current_process = None
+preview_process = None
 preview_enabled = False
 
 def start_receiver():
@@ -66,14 +67,34 @@ def send_cmd(cmd):
             print(f"Error sending command: {e}")
 
 def toggle_preview(widget):
-    global preview_enabled
+    global preview_enabled, preview_process
     preview_enabled = not preview_enabled
     if preview_enabled:
-        send_cmd("CMD:PREVIEW:ON")
         widget.set_label("Desligar Preview")
+        if preview_process is None or preview_process.poll() is not None:
+            cmd = ["gst-launch-1.0", "-v", "tcpclientsrc", "host=127.0.0.1", "port=54323", "!", "gdpdepay", "!", "autovideosink", "sync=false"]
+            preview_process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("Preview started")
     else:
-        send_cmd("CMD:PREVIEW:OFF")
         widget.set_label("Ligar Preview")
+        if preview_process is not None:
+            preview_process.terminate()
+            try:
+                preview_process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                preview_process.kill()
+            preview_process = None
+            print("Preview stopped")
+
+def check_preview_status():
+    global preview_enabled, preview_process
+    # If preview is supposed to be ON but the process died (e.g., TCP stream restarted due to resolution change)
+    if preview_enabled:
+        if preview_process is not None and preview_process.poll() is not None:
+            print("Preview process died unexpectedly (stream reset?), restarting...")
+            cmd = ["gst-launch-1.0", "-v", "tcpclientsrc", "host=127.0.0.1", "port=54323", "!", "gdpdepay", "!", "autovideosink", "sync=false"]
+            preview_process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True # return True so GLib keeps calling this timeout
 
 class SettingsWindow(Gtk.Window):
     def __init__(self):
@@ -82,7 +103,6 @@ class SettingsWindow(Gtk.Window):
         self.set_border_width(10)
         self.set_position(Gtk.WindowPosition.CENTER)
         
-        # When closed, we just hide instead of destroying
         self.connect("delete-event", self.on_delete_event)
 
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -186,6 +206,9 @@ def show_settings(widget):
     send_cmd("CMD:GET_CAMERAS")
 
 def quit_app(widget):
+    global preview_process
+    if preview_process is not None:
+        preview_process.terminate()
     stop_receiver()
     Gtk.main_quit()
 
@@ -215,6 +238,9 @@ def main():
     
     # Start backend
     start_receiver()
+
+    # Start periodic preview check (every 1 second)
+    GLib.timeout_add(1000, check_preview_status)
 
     indicator = AppIndicator3.Indicator.new(
         "webdroid_tray",

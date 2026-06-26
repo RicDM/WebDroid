@@ -1,9 +1,7 @@
 use std::io::{self, BufRead};
 use tokio::net::TcpStream;
-use tokio::io::AsyncWriteExt;
-use std::process::{Command, Child};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use tokio::io::AsyncReadExt;
+use std::process::{Command, Child, Stdio};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, Duration};
 
@@ -11,15 +9,20 @@ use tokio::time::{sleep, Duration};
 async fn main() {
     println!("WebDroid Receiver (Headless) started");
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    
-    // Spawn network task
+
     tokio::spawn(async move {
         let addr = "127.0.0.1:54322";
-        let mut gstreamer_child: Option<Child> = None;
-        let mut preview_enabled = false;
-        
+
         loop {
-            let socket = match TcpStream::connect(&addr).await {
+            let mut socket = match TcpStream::connect("127.0.0.1:54321").await {
+                Ok(s) => s,
+                Err(_) => {
+                    sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+            };
+
+            let cmd_socket = match TcpStream::connect(&addr).await {
                 Ok(s) => s,
                 Err(_) => {
                     sleep(Duration::from_millis(500)).await;
@@ -27,89 +30,88 @@ async fn main() {
                 }
             };
             
-            println!("Connected to Android device on 54321");
-            let (mut reader, mut writer) = tokio::io::split(socket);
-            
-            // Start pipeline on connect
-            let mut cmd = Command::new("gst-launch-1.0");
-            cmd.arg("-v")
-               .arg("tcpclientsrc")
-               .arg("host=127.0.0.1")
-               .arg("port=54321")
-               .arg("!")
-               .arg("h265parse")
-               .arg("!")
-               .arg("avdec_h265")
-               .arg("!")
-               .arg("videoconvert")
-               .arg("!")
-               .arg("video/x-raw,format=I420")
-               .arg("!");
-               
+            println!("Connected to Android device on 54321 and 54322");
+            let (cmd_reader, mut cmd_writer) = tokio::io::split(cmd_socket);
+
+            // Spawns task to read replies from Android and print them to stdout for tray_app.py
+            let mut reader = tokio::io::BufReader::new(cmd_reader);
+            tokio::spawn(async move {
+                let mut line = String::new();
+                use tokio::io::AsyncBufReadExt;
+                while let Ok(n) = reader.read_line(&mut line).await {
+                    if n == 0 { break; }
+                    println!("{}", line.trim());
+                    line.clear();
+                }
+            });
+
             let has_video10 = std::path::Path::new("/dev/video3").exists();
-            let sink_dev = if has_video10 { "v4l2sink" } else { "fakesink" };
             
-            if preview_enabled {
-                cmd.arg("tee").arg("name=t")
-                   .arg("t.").arg("!").arg("queue").arg("max-size-buffers=1").arg("leaky=downstream").arg("!").arg(sink_dev);
-                if has_video10 { cmd.arg("device=/dev/video3").arg("sync=false"); }
-                cmd.arg("t.").arg("!").arg("queue").arg("max-size-buffers=1").arg("leaky=downstream").arg("!").arg("autovideosink").arg("sync=false");
+            let mut main_cmd = Command::new("gst-launch-1.0");
+            main_cmd.arg("-v")
+                .arg("fdsrc").arg("fd=0")
+                .arg("!").arg("h265parse")
+                .arg("!").arg("decodebin")
+                .arg("!").arg("videoconvert")
+                .arg("!").arg("video/x-raw,format=I420")
+                .arg("!").arg("tee").arg("name=t");
+                
+            if has_video10 {
+                main_cmd.arg("t.").arg("!").arg("queue").arg("max-size-buffers=2").arg("leaky=downstream")
+                    .arg("!").arg("v4l2sink").arg("device=/dev/video3").arg("sync=false");
             } else {
-                cmd.arg(sink_dev);
-                if has_video10 { cmd.arg("device=/dev/video3").arg("sync=false"); }
+                main_cmd.arg("t.").arg("!").arg("queue").arg("max-size-buffers=2").arg("leaky=downstream")
+                    .arg("!").arg("fakesink").arg("sync=false");
             }
             
-            gstreamer_child = cmd.spawn().ok();
+            main_cmd.arg("t.").arg("!").arg("queue").arg("max-size-buffers=2").arg("leaky=downstream")
+                .arg("!").arg("gdppay")
+                .arg("!").arg("tcpserversink").arg("host=127.0.0.1").arg("port=54323").arg("sync-method=latest-keyframe").arg("resend-streamheader=true");
+            
+            main_cmd.stdin(Stdio::piped());
+            main_cmd.stdout(Stdio::null());
+            main_cmd.stderr(Stdio::null());
+            
+            let mut main_child = main_cmd.spawn().expect("Failed to start main gst-launch");
+            let mut main_stdin = main_child.stdin.take().unwrap();
 
-            use tokio::io::AsyncBufReadExt;
-            let mut reader_lines = tokio::io::BufReader::new(reader).lines();
+            let mut buf = vec![0u8; 65536];
+            
             loop {
                 tokio::select! {
-                    Ok(Some(line)) = reader_lines.next_line() => {
-                        println!("{}", line);
-                        use std::io::Write;
-                        let _ = std::io::stdout().flush();
-                    }
-                    msg = rx.recv() => {
-                        if let Some(msg) = msg {
-                            if msg.starts_with("CMD:PREVIEW:ON") {
-                                preview_enabled = true;
-                                if let Some(mut child) = gstreamer_child.take() {
-                                    let _ = child.kill();
+                    res = socket.read(&mut buf) => {
+                        match res {
+                            Ok(n) if n > 0 => {
+                                use std::io::Write;
+                                if main_stdin.write_all(&buf[..n]).is_err() {
+                                    println!("Main pipeline exited, restarting...");
+                                    break;
                                 }
-                                break; 
-                            } else if msg.starts_with("CMD:PREVIEW:OFF") {
-                                preview_enabled = false;
-                                if let Some(mut child) = gstreamer_child.take() {
-                                    let _ = child.kill();
-                                }
+                            }
+                            _ => {
+                                println!("Video socket disconnected");
                                 break;
-                            } else if msg.starts_with("CMD:") {
-                                // Forward to android
-                                let _ = writer.write_all(msg.as_bytes()).await;
-                                let _ = writer.write_all(b"\n").await;
-                            } else if msg == "QUIT" {
-                                if let Some(mut child) = gstreamer_child.take() {
-                                    let _ = child.kill();
-                                }
-                                std::process::exit(0);
                             }
                         }
                     }
-                    _ = sleep(Duration::from_millis(100)) => {
-                        if let Some(ref mut child) = gstreamer_child {
-                            if let Ok(Some(_)) = child.try_wait() {
-                                println!("GStreamer exited, reconnecting...");
-                                break;
+                    msg = rx.recv() => {
+                        if let Some(msg) = msg {
+                            if msg.starts_with("CMD:") {
+                                if !msg.starts_with("CMD:PREVIEW:") {
+                                    use tokio::io::AsyncWriteExt;
+                                    let _ = cmd_writer.write_all(msg.as_bytes()).await;
+                                    let _ = cmd_writer.write_all(b"\n").await;
+                                }
+                            } else if msg == "QUIT" {
+                                let _ = main_child.kill();
+                                std::process::exit(0);
                             }
                         }
                     }
                 }
             }
-            
-            if let Some(mut child) = gstreamer_child.take() {
-                let _ = child.kill();
-            }
+
+            let _ = main_child.kill();
             sleep(Duration::from_millis(1000)).await;
         }
     });
@@ -118,15 +120,9 @@ async fn main() {
     for line in stdin.lock().lines() {
         if let Ok(line) = line {
             let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            if let Err(_) = tx.send(line.to_string()) {
-                break;
-            }
-            if line == "QUIT" {
-                break;
-            }
+            if line.is_empty() { continue; }
+            if let Err(_) = tx.send(line.to_string()) { break; }
+            if line == "QUIT" { break; }
         }
     }
 }
