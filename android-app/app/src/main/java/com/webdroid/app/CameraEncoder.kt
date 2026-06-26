@@ -3,6 +3,9 @@ package com.webdroid.app
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import kotlin.concurrent.thread
 import android.util.Log
 import android.view.Surface
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +21,12 @@ import java.net.Socket
  * allows capturing post-processed frames (e.g., with Bokeh applied).
  */
 class CameraEncoder {
+    interface CommandListener {
+        fun onCommandReceived(command: String)
+    }
+
+    var commandListener: CommandListener? = null
+
 
     @Volatile private var mediaCodec: MediaCodec? = null
     @Volatile private var serverSocket: ServerSocket? = null

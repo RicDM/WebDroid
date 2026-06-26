@@ -128,6 +128,47 @@ class CameraService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+
+        cameraEncoder.commandListener = object : CameraEncoder.CommandListener {
+            override fun onCommandReceived(command: String) {
+                // E.g., CMD:SET_RES:1920:1080
+                val parts = command.trim().split(":")
+                if (parts.size >= 2 && parts[0] == "CMD") {
+                    when (parts[1]) {
+                        "SET_RES" -> {
+                            if (parts.size == 4) {
+                                val w = parts[2].toIntOrNull()
+                                val h = parts[3].toIntOrNull()
+                                if (w != null && h != null) {
+                                    setTargetResolution(w, h)
+                                }
+                            }
+                        }
+                        "SET_FPS" -> {
+                            if (parts.size == 3) {
+                                val fps = parts[2].toIntOrNull()
+                                if (fps != null) {
+                                    setTargetFps(fps)
+                                }
+                            }
+                        }
+                        "SET_BITRATE" -> {
+                            if (parts.size == 3) {
+                                val level = parts[2].toIntOrNull()
+                                if (level != null) {
+                                    setVideoBitrateLevel(level)
+                                }
+                            }
+                        }
+                        "TOGGLE_BOKEH" -> {
+                            setBokehEnabled(!isBokehEnabled())
+                        }
+                    }
+                }
+            }
+        }
+
+        super.onCreate()
         Log.i(TAG, "CameraService created")
         loadSettings()
         
