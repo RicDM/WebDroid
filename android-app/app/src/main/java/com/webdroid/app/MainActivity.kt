@@ -333,6 +333,127 @@ class MainActivity : AppCompatActivity() {
                 cubePickerLauncher.launch(arrayOf("*/*"))
             }
             
+            view.findViewById<android.view.View>(R.id.btnPresetProf)?.setOnClickListener {
+                service.textureRenderer?.apply {
+                    temperature = 5000f
+                    tint = 2f
+                    exposure = -0.3f
+                    highlights = -20f
+                    shadows = 10f
+                    sharpness = -15f
+                    saturation = -5f
+                }
+                android.widget.Toast.makeText(this, "Preset Professional Aplicado", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            view.findViewById<android.view.View>(R.id.btnPresetCine)?.setOnClickListener {
+                service.textureRenderer?.apply {
+                    temperature = 5200f
+                    tint = 4f
+                    exposure = -0.4f
+                    highlights = -25f
+                    shadows = 12f
+                    sharpness = -20f
+                    saturation = -8f
+                }
+                android.widget.Toast.makeText(this, "Preset Cinematic Aplicado", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            
+            // --- Manual Controls ---
+            val tvTempVal = view.findViewById<android.widget.TextView>(R.id.tvTempVal)
+            val seekTemp = view.findViewById<android.widget.SeekBar>(R.id.seekTemp)
+            seekTemp.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val temp = progress + 2500f
+                    tvTempVal.text = "Temperatura: ${temp.toInt()}K"
+                    service.textureRenderer?.temperature = temp
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
+            val tvTintVal = view.findViewById<android.widget.TextView>(R.id.tvTintVal)
+            val seekTint = view.findViewById<android.widget.SeekBar>(R.id.seekTint)
+            seekTint.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val tint = progress - 100f
+                    tvTintVal.text = "Tint: ${tint.toInt()}"
+                    service.textureRenderer?.tint = tint
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
+            val tvExpVal = view.findViewById<android.widget.TextView>(R.id.tvExpVal)
+            val seekExp = view.findViewById<android.widget.SeekBar>(R.id.seekExp)
+            seekExp.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val exp = (progress - 20) / 10f
+                    tvExpVal.text = "Exposição: $exp EV"
+                    service.textureRenderer?.exposure = exp
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
+            val tvHighVal = view.findViewById<android.widget.TextView>(R.id.tvHighVal)
+            val seekHigh = view.findViewById<android.widget.SeekBar>(R.id.seekHigh)
+            seekHigh.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val high = progress - 100f
+                    tvHighVal.text = "Highlights: ${high.toInt()}%"
+                    service.textureRenderer?.highlights = high
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
+            val tvShadVal = view.findViewById<android.widget.TextView>(R.id.tvShadVal)
+            val seekShad = view.findViewById<android.widget.SeekBar>(R.id.seekShad)
+            seekShad.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val shad = progress - 100f
+                    tvShadVal.text = "Shadows: ${shad.toInt()}%"
+                    service.textureRenderer?.shadows = shad
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
+            val tvSharpVal = view.findViewById<android.widget.TextView>(R.id.tvSharpVal)
+            val seekSharp = view.findViewById<android.widget.SeekBar>(R.id.seekSharp)
+            seekSharp.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val sharp = progress - 100f
+                    tvSharpVal.text = "Nitidez: ${sharp.toInt()}%"
+                    service.textureRenderer?.sharpness = sharp
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
+            val tvSatVal = view.findViewById<android.widget.TextView>(R.id.tvSatVal)
+            val seekSat = view.findViewById<android.widget.SeekBar>(R.id.seekSat)
+            seekSat.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val sat = progress - 100f
+                    tvSatVal.text = "Saturação: ${sat.toInt()}%"
+                    service.textureRenderer?.saturation = sat
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
+            // Set Initial Values based on current renderer state
+            service.textureRenderer?.let {
+                seekTemp.progress = (it.temperature - 2500f).toInt()
+                seekTint.progress = (it.tint + 100f).toInt()
+                seekExp.progress = (it.exposure * 10f + 20f).toInt()
+                seekHigh.progress = (it.highlights + 100f).toInt()
+                seekShad.progress = (it.shadows + 100f).toInt()
+                seekSharp.progress = (it.sharpness + 100f).toInt()
+                seekSat.progress = (it.saturation + 100f).toInt()
+            }
+            
             // Re-populate on camera switch
             spinnerCamera.setOnItemClickListener { _, _, position, _ ->
                 service.selectCamera(position)

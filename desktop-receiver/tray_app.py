@@ -38,6 +38,10 @@ def start_receiver():
                         cams = line.split(":", 2)[2].split(";")
                         if settings_win is not None:
                             GLib.idle_add(settings_win.update_cameras, cams)
+                    elif line.startswith("REPLY:LUTS:"):
+                        luts = line.split(":", 2)[2].split(";")
+                        if settings_win is not None:
+                            GLib.idle_add(settings_win.update_luts, luts)
             
             threading.Thread(target=stdout_reader, daemon=True).start()
             
@@ -175,14 +179,28 @@ class SettingsWindow(Gtk.Window):
         btn_bokeh.connect("clicked", lambda x: send_cmd("CMD:TOGGLE_BOKEH"))
         vbox.pack_start(btn_bokeh, False, False, 0)
 
+        # Presets Profissionais
+        vbox.pack_start(Gtk.Label(label="Presets de Processamento:"), False, False, 0)
+        hbox_presets = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        
+        btn_prof = Gtk.Button(label="Professional")
+        btn_prof.connect("clicked", lambda x: self.apply_preset("professional"))
+        hbox_presets.pack_start(btn_prof, True, True, 0)
+
+        btn_cine = Gtk.Button(label="Cinematic")
+        btn_cine.connect("clicked", lambda x: self.apply_preset("cinematic"))
+        hbox_presets.pack_start(btn_cine, True, True, 0)
+
+        vbox.pack_start(hbox_presets, False, False, 0)
+
         # LUT / Filtros
         vbox.pack_start(Gtk.Label(label="Filtro de Cor (LUT):"), False, False, 0)
         self.lut_combo = Gtk.ComboBoxText()
-        for lut in ["Nenhum", "Cinematic", "P&B", "Quente"]:
-            self.lut_combo.append_text(lut)
+        self.lut_combo.append_text("Nenhum")
         self.lut_combo.set_active(0)
         self.lut_combo.connect("changed", self.on_lut_changed)
         vbox.pack_start(self.lut_combo, False, False, 0)
+        self.updating_luts = False
         
         btn_import = Gtk.Button(label="Importar arquivo .cube do PC")
         btn_import.connect("clicked", self.on_import_cube)
@@ -222,10 +240,51 @@ class SettingsWindow(Gtk.Window):
 
         dialog.destroy()
 
+    def update_luts(self, luts):
+        self.updating_luts = True
+        
+        # Save current selection to restore if possible
+        current_lut = self.lut_combo.get_active_text()
+        
+        self.lut_combo.remove_all()
+        for i, l in enumerate(luts):
+            if l.strip():
+                self.lut_combo.append_text(l.strip())
+        
+        # Try to restore selection
+        if current_lut:
+            for i, l in enumerate(luts):
+                if l.strip() == current_lut:
+                    self.lut_combo.set_active(i)
+                    break
+        elif len(luts) > 0:
+            self.lut_combo.set_active(0)
+            
+        self.updating_luts = False
+
     def on_lut_changed(self, combo):
-        lut_name = combo.get_active_text()
-        if lut_name:
-            send_cmd(f"CMD:SET_LUT:{lut_name}")
+        if not getattr(self, "updating_luts", False):
+            lut_name = combo.get_active_text()
+            if lut_name:
+                send_cmd(f"CMD:SET_LUT:{lut_name}")
+
+    def apply_preset(self, preset):
+        if preset == "professional":
+            send_cmd("CMD:SET_TEMP:5000")
+            send_cmd("CMD:SET_TINT:2")
+            send_cmd("CMD:SET_EXPOSURE:-0.3")
+            send_cmd("CMD:SET_HIGHLIGHTS:-20")
+            send_cmd("CMD:SET_SHADOWS:10")
+            send_cmd("CMD:SET_SHARPNESS:-15")
+            send_cmd("CMD:SET_SATURATION:-5")
+        elif preset == "cinematic":
+            send_cmd("CMD:SET_TEMP:5200")
+            send_cmd("CMD:SET_TINT:4")
+            send_cmd("CMD:SET_EXPOSURE:-0.4")
+            send_cmd("CMD:SET_HIGHLIGHTS:-25")
+            send_cmd("CMD:SET_SHADOWS:12")
+            send_cmd("CMD:SET_SHARPNESS:-20")
+            send_cmd("CMD:SET_SATURATION:-8")
 
     def update_cameras(self, cameras):
         self.updating_cameras = True
@@ -256,6 +315,7 @@ def show_settings(widget):
     settings_win.show_all()
     settings_win.present()
     send_cmd("CMD:GET_CAMERAS")
+    send_cmd("CMD:GET_LUTS")
 
 def quit_app(widget):
     global preview_process

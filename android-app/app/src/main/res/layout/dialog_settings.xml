@@ -264,6 +264,87 @@
                     android:text="Importar arquivo .cube"
                     android:textColor="#00E5FF"
                     android:layout_marginTop="8dp" />
+                    
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Presets de Processamento"
+                    android:textColor="#DDDDDD"
+                    android:textSize="14sp"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginBottom="8dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnPresetProf"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Professional"
+                        android:layout_marginEnd="4dp" />
+                        
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnPresetCine"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Cinematic"
+                        android:layout_marginStart="4dp" />
+                </LinearLayout>
+
+            </LinearLayout>
+
+            <!-- Manual Controls Group -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:background="@drawable/bg_liquid_glass_card"
+                android:padding="16dp"
+                android:layout_marginBottom="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Controles Manuais"
+                    android:textColor="#DDDDDD"
+                    android:textSize="14sp"
+                    android:layout_marginBottom="16dp" />
+
+                <!-- Temperatura -->
+                <TextView android:id="@+id/tvTempVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Temperatura: 5000K" android:textColor="#FFFFFF" android:textSize="12sp" />
+                <SeekBar android:id="@+id/seekTemp" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="5500" android:progress="2500" android:layout_marginBottom="8dp" />
+
+                <!-- Tint -->
+                <TextView android:id="@+id/tvTintVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Tint: 0" android:textColor="#FFFFFF" android:textSize="12sp" />
+                <SeekBar android:id="@+id/seekTint" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="200" android:progress="100" android:layout_marginBottom="8dp" />
+
+                <!-- Exposição -->
+                <TextView android:id="@+id/tvExpVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Exposição: 0.0 EV" android:textColor="#FFFFFF" android:textSize="12sp" />
+                <SeekBar android:id="@+id/seekExp" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="40" android:progress="20" android:layout_marginBottom="8dp" />
+
+                <!-- Highlights -->
+                <TextView android:id="@+id/tvHighVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Highlights: 0%" android:textColor="#FFFFFF" android:textSize="12sp" />
+                <SeekBar android:id="@+id/seekHigh" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="200" android:progress="100" android:layout_marginBottom="8dp" />
+
+                <!-- Shadows -->
+                <TextView android:id="@+id/tvShadVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Shadows: 0%" android:textColor="#FFFFFF" android:textSize="12sp" />
+                <SeekBar android:id="@+id/seekShad" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="200" android:progress="100" android:layout_marginBottom="8dp" />
+
+                <!-- Sharpness -->
+                <TextView android:id="@+id/tvSharpVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Nitidez: 0%" android:textColor="#FFFFFF" android:textSize="12sp" />
+                <SeekBar android:id="@+id/seekSharp" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="200" android:progress="100" android:layout_marginBottom="8dp" />
+
+                <!-- Saturation -->
+                <TextView android:id="@+id/tvSatVal" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Saturação: 0%" android:textColor="#FFFFFF" android:textSize="12sp" />
+                <SeekBar android:id="@+id/seekSat" android:layout_width="match_parent" android:layout_height="wrap_content" android:max="200" android:progress="100" android:layout_marginBottom="8dp" />
+
             </LinearLayout>
 
         </LinearLayout>

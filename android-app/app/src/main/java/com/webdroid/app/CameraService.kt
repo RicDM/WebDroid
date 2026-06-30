@@ -91,7 +91,7 @@ class CameraService : LifecycleService() {
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private var cameraSurface: Surface? = null
     private var cameraOesTextureId = 0
-    private var textureRenderer: TextureRenderer? = null
+    var textureRenderer: TextureRenderer? = null
     private val stMatrix = FloatArray(16)
     @Volatile private var cameraRotationDegrees = 0
     @Volatile private var manualRotation = 0f
@@ -172,6 +172,13 @@ class CameraService : LifecycleService() {
                                 Handler(Looper.getMainLooper()).post { setLut(lutName) }
                             }
                         }
+                        "SET_TEMP" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.temperature = it } }
+                        "SET_TINT" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.tint = it } }
+                        "SET_EXPOSURE" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.exposure = it } }
+                        "SET_HIGHLIGHTS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.highlights = it } }
+                        "SET_SHADOWS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.shadows = it } }
+                        "SET_SHARPNESS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.sharpness = it } }
+                        "SET_SATURATION" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.saturation = it } }
                         "IMPORT_CUBE" -> {
                             if (parts.size >= 4) {
                                 val lutName = parts[2]
@@ -201,6 +208,10 @@ class CameraService : LifecycleService() {
                         "GET_CAMERAS" -> {
                             val names = getAvailableCameraNames().joinToString(";")
                             cameraEncoder.sendCommandReply("REPLY:CAMERAS:${names}")
+                        }
+                        "GET_LUTS" -> {
+                            val luts = getAvailableLuts().joinToString(";")
+                            cameraEncoder.sendCommandReply("REPLY:LUTS:${luts}")
                         }
                         "SET_CAMERA" -> {
                             if (parts.size == 3) {
@@ -844,10 +855,19 @@ class CameraService : LifecycleService() {
             }
             android.opengl.Matrix.translateM(stMatrix, 0, -0.5f, -0.5f, 0f)
 
+            // Apply the heavy GLSL pipeline and temporal stabilization ONCE per frame into an FBO
+            // We use a temporary context for the FBO since it doesn't need a window surface
+            if (encoderEglSurface != null) {
+                EGL14.eglMakeCurrent(display, encoderEglSurface, encoderEglSurface, eglContext)
+            } else if (displayEglSurface != null) {
+                EGL14.eglMakeCurrent(display, displayEglSurface, displayEglSurface, eglContext)
+            }
+            textureRenderer?.processToFBO(cameraOesTextureId, stMatrix, cameraWidth, cameraHeight)
+
             // Render to encoder surface (if available)
             encoderEglSurface?.let { surface ->
                 EGL14.eglMakeCurrent(display, surface, surface, eglContext)
-                textureRenderer?.draw(cameraOesTextureId, stMatrix, 0, 0, cameraWidth, cameraHeight)
+                textureRenderer?.drawFBO(0, 0, cameraWidth, cameraHeight)
                 EGLExt.eglPresentationTimeANDROID(display, surface, st.timestamp)
                 EGL14.eglSwapBuffers(display, surface)
             }
@@ -874,7 +894,7 @@ class CameraService : LifecycleService() {
                         vpY = (displayHeight - vpHeight) / 2
                     }
 
-                    textureRenderer?.draw(cameraOesTextureId, stMatrix, vpX, vpY, vpWidth, vpHeight)
+                    textureRenderer?.drawFBO(vpX, vpY, vpWidth, vpHeight)
                     EGL14.eglSwapBuffers(display, surface)
                 }
             }
