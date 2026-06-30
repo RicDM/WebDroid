@@ -1,7 +1,9 @@
 package com.webdroid.app
 
+import android.graphics.Bitmap
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -9,16 +11,20 @@ import java.nio.FloatBuffer
 
 /**
  * Renders an OES external texture (from camera SurfaceTexture) to the current EGL surface.
- * This acts as a simple passthrough shader without any GPU blur processing.
+ * Includes support for a 3D LUT (using a 2D 512x512 texture) for color grading.
  */
 class TextureRenderer {
     private var program = 0
     private var positionHandle = 0
     private var texCoordHandle = 0
     private var stMatrixHandle = 0
+    private var lutTextureHandle = 0
+    private var hasLutHandle = 0
 
     private val vertexBuffer: FloatBuffer
     private val texCoordBuffer: FloatBuffer
+
+    private var currentLutTextureId = -1
 
     companion object {
         private const val TAG = "TextureRenderer"
@@ -52,8 +58,38 @@ class TextureRenderer {
             precision mediump float;
             varying vec2 vTexCoord;
             uniform samplerExternalOES uTexture;
+            uniform sampler2D uLUTTexture;
+            uniform int uHasLUT;
+
             void main() {
-                gl_FragColor = texture2D(uTexture, vTexCoord);
+                vec4 texColor = texture2D(uTexture, vTexCoord);
+                if (uHasLUT == 1) {
+                    float blueColor = texColor.b * 63.0;
+                    
+                    vec2 quad1;
+                    quad1.y = floor(floor(blueColor) / 8.0);
+                    quad1.x = floor(blueColor) - (quad1.y * 8.0);
+                    
+                    vec2 quad2;
+                    quad2.y = floor(ceil(blueColor) / 8.0);
+                    quad2.x = ceil(blueColor) - (quad2.y * 8.0);
+                    
+                    vec2 texPos1;
+                    texPos1.x = (quad1.x * 0.125) + 0.5/512.0 + ((0.125 - 1.0/512.0) * texColor.r);
+                    texPos1.y = (quad1.y * 0.125) + 0.5/512.0 + ((0.125 - 1.0/512.0) * texColor.g);
+                    
+                    vec2 texPos2;
+                    texPos2.x = (quad2.x * 0.125) + 0.5/512.0 + ((0.125 - 1.0/512.0) * texColor.r);
+                    texPos2.y = (quad2.y * 0.125) + 0.5/512.0 + ((0.125 - 1.0/512.0) * texColor.g);
+                    
+                    vec4 newColor1 = texture2D(uLUTTexture, texPos1);
+                    vec4 newColor2 = texture2D(uLUTTexture, texPos2);
+                    
+                    vec4 newColor = mix(newColor1, newColor2, fract(blueColor));
+                    gl_FragColor = vec4(newColor.rgb, texColor.a);
+                } else {
+                    gl_FragColor = texColor;
+                }
             }
         """
     }
@@ -64,7 +100,6 @@ class TextureRenderer {
     }
 
     fun init() {
-        // Main passthrough program (OES texture)
         program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
         if (program == 0) {
             Log.e(TAG, "Failed to create GL program")
@@ -73,25 +108,55 @@ class TextureRenderer {
         positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
         texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
         stMatrixHandle = GLES20.glGetUniformLocation(program, "uSTMatrix")
+        
+        lutTextureHandle = GLES20.glGetUniformLocation(program, "uLUTTexture")
+        hasLutHandle = GLES20.glGetUniformLocation(program, "uHasLUT")
 
         Log.i(TAG, "TextureRenderer initialized")
     }
 
-    /**
-     * Draw the camera texture.
-     */
-    fun draw(textureId: Int, stMatrix: FloatArray, x: Int, y: Int, width: Int, height: Int) {
-        drawPassthrough(textureId, stMatrix, x, y, width, height)
+    fun setLutBitmap(bitmap: Bitmap?) {
+        if (currentLutTextureId != -1) {
+            val textures = intArrayOf(currentLutTextureId)
+            GLES20.glDeleteTextures(1, textures, 0)
+            currentLutTextureId = -1
+        }
+        if (bitmap != null) {
+            val textures = IntArray(1)
+            GLES20.glGenTextures(1, textures, 0)
+            currentLutTextureId = textures[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, currentLutTextureId)
+            
+            GLES20.glTexParameterf(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR.toFloat())
+            GLES20.glTexParameterf(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR.toFloat())
+            GLES20.glTexParameterf(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE.toFloat())
+            GLES20.glTexParameterf(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE.toFloat())
+
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+        }
     }
 
-    private fun drawPassthrough(textureId: Int, stMatrix: FloatArray, x: Int, y: Int, width: Int, height: Int) {
+    fun draw(textureId: Int, stMatrix: FloatArray, x: Int, y: Int, width: Int, height: Int) {
         GLES20.glViewport(x, y, width, height)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         GLES20.glUseProgram(program)
 
+        // Bind Camera Texture (OES)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTexture"), 0)
+
+        // Bind LUT Texture (2D)
+        if (currentLutTextureId != -1) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, currentLutTextureId)
+            GLES20.glUniform1i(lutTextureHandle, 1)
+            GLES20.glUniform1i(hasLutHandle, 1)
+        } else {
+            GLES20.glUniform1i(hasLutHandle, 0)
+        }
 
         GLES20.glEnableVertexAttribArray(positionHandle)
         GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
@@ -106,6 +171,7 @@ class TextureRenderer {
         GLES20.glDisableVertexAttribArray(positionHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
         GLES20.glUseProgram(0)
     }
 
@@ -113,6 +179,11 @@ class TextureRenderer {
         if (program != 0) {
             GLES20.glDeleteProgram(program)
             program = 0
+        }
+        if (currentLutTextureId != -1) {
+            val textures = intArrayOf(currentLutTextureId)
+            GLES20.glDeleteTextures(1, textures, 0)
+            currentLutTextureId = -1
         }
     }
 

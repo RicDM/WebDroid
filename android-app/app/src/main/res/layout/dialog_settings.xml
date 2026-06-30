@@ -226,8 +226,44 @@
                     android:layout_height="wrap_content"
                     android:text="Modo de desfoque..."
                     android:textColor="#AAAAAA"
-                        android:textSize="12sp"
+                    android:textSize="12sp"
                     android:layout_marginTop="4dp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Filtro de Cor (LUT)"
+                    android:textColor="#DDDDDD"
+                    android:textSize="14sp"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginBottom="8dp" />
+
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:boxStrokeColor="#00E5FF"
+                    app:boxBackgroundColor="#1A000000"
+                    app:endIconTint="#DDDDDD"
+                    android:textColorHint="#AAAAAA">
+                    <AutoCompleteTextView
+                        android:id="@+id/spinnerLut"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="none"
+                        android:textColor="#FFFFFF"
+                        android:padding="12dp"
+                        android:background="@null" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnImportCube"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Importar arquivo .cube"
+                    android:textColor="#00E5FF"
+                    android:layout_marginTop="8dp" />
             </LinearLayout>
 
         </LinearLayout>

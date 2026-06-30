@@ -175,6 +175,58 @@ class SettingsWindow(Gtk.Window):
         btn_bokeh.connect("clicked", lambda x: send_cmd("CMD:TOGGLE_BOKEH"))
         vbox.pack_start(btn_bokeh, False, False, 0)
 
+        # LUT / Filtros
+        vbox.pack_start(Gtk.Label(label="Filtro de Cor (LUT):"), False, False, 0)
+        self.lut_combo = Gtk.ComboBoxText()
+        for lut in ["Nenhum", "Cinematic", "P&B", "Quente"]:
+            self.lut_combo.append_text(lut)
+        self.lut_combo.set_active(0)
+        self.lut_combo.connect("changed", self.on_lut_changed)
+        vbox.pack_start(self.lut_combo, False, False, 0)
+        
+        btn_import = Gtk.Button(label="Importar arquivo .cube do PC")
+        btn_import.connect("clicked", self.on_import_cube)
+        vbox.pack_start(btn_import, False, False, 0)
+
+    def on_import_cube(self, widget):
+        dialog = Gtk.FileChooserDialog(
+            title="Selecione um arquivo .cube",
+            parent=self,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_buttons(
+            Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+            Gtk.STOCK_OPEN, Gtk.ResponseType.OK
+        )
+
+        filter_cube = Gtk.FileFilter()
+        filter_cube.set_name("LUTs (.cube)")
+        filter_cube.add_pattern("*.cube")
+        dialog.add_filter(filter_cube)
+
+        response = dialog.run()
+        if response == Gtk.ResponseType.OK:
+            filename = dialog.get_filename()
+            def worker():
+                try:
+                    import base64
+                    with open(filename, "rb") as f:
+                        content = f.read()
+                    b64 = base64.b64encode(content).decode('ascii')
+                    name = os.path.basename(filename).replace(".cube", "").replace(" ", "_")
+                    send_cmd(f"CMD:IMPORT_CUBE:{name}:{b64}")
+                    print(f"Enviado {name} para o celular...")
+                except Exception as e:
+                    print(f"Erro ao ler .cube: {e}")
+            threading.Thread(target=worker, daemon=True).start()
+
+        dialog.destroy()
+
+    def on_lut_changed(self, combo):
+        lut_name = combo.get_active_text()
+        if lut_name:
+            send_cmd(f"CMD:SET_LUT:{lut_name}")
+
     def update_cameras(self, cameras):
         self.updating_cameras = True
         self.camera_combo.remove_all()

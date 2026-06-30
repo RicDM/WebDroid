@@ -94,6 +94,51 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+    private var activeDialog: android.app.Dialog? = null
+
+    private val cubePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            importCubeFile(uri)
+        }
+    }
+
+    private fun importCubeFile(uri: android.net.Uri) {
+        val inputStream = contentResolver.openInputStream(uri) ?: return
+        Toast.makeText(this, "Importando e processando .cube...", Toast.LENGTH_LONG).show()
+        Thread {
+            val bitmap = CubeParser.parseCubeAndGenerateBitmap(inputStream)
+            if (bitmap != null) {
+                val cursor = contentResolver.query(uri, null, null, null, null)
+                var name = "CustomLUT"
+                if (cursor != null && cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        name = cursor.getString(index).replace(".cube", "", ignoreCase = true).replace(" ", "_")
+                    }
+                    cursor.close()
+                }
+                val filename = "lut_$name.png"
+                val file = java.io.File(filesDir, filename)
+                val out = java.io.FileOutputStream(file)
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                out.close()
+                bitmap.recycle()
+                
+                runOnUiThread {
+                    Toast.makeText(this, "LUT '$name' importado e salvo!", Toast.LENGTH_SHORT).show()
+                    cameraService?.setLut(name)
+                    // Refresh dialog if open
+                    activeDialog?.dismiss()
+                    showSettingsBottomSheet()
+                }
+            } else {
+                runOnUiThread {
+                    Toast.makeText(this, "Erro ao ler o arquivo .cube ou formato inválido.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         viewBinding = ActivityMainBinding.inflate(layoutInflater)
@@ -183,6 +228,7 @@ class MainActivity : AppCompatActivity() {
         val spinnerCamera = view.findViewById<AutoCompleteTextView>(R.id.spinnerCamera)
         val spinnerResolution = view.findViewById<AutoCompleteTextView>(R.id.spinnerResolution)
         val spinnerFps = view.findViewById<AutoCompleteTextView>(R.id.spinnerFps)
+        val spinnerLut = view.findViewById<AutoCompleteTextView>(R.id.spinnerLut)
         val tgBitrate = view.findViewById<MaterialButtonToggleGroup>(R.id.tgBitrate)
         val switchBokeh = view.findViewById<SwitchMaterial>(R.id.switchBokeh)
         val tvBlurMode = view.findViewById<TextView>(R.id.tvBlurMode)
@@ -252,6 +298,41 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             
+            // --- Color Filter (LUT) ---
+            val lutOptions = service.getAvailableLuts()
+            val lutAdapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, lutOptions)
+            spinnerLut.setAdapter(lutAdapter)
+            spinnerLut.setText(service.getCurrentLutName(), false)
+            spinnerLut.setOnItemClickListener { _, _, position, _ ->
+                service.setLut(lutOptions[position])
+            }
+            
+            spinnerLut.setOnLongClickListener {
+                val lutName = spinnerLut.text.toString()
+                if (lutName.isNotEmpty() && lutName !in listOf("Nenhum", "Cinematic", "P&B", "Quente")) {
+                    val file = java.io.File(filesDir, "lut_$lutName.png")
+                    if (file.exists()) {
+                        android.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Remover LUT")
+                            .setMessage("Deseja remover o LUT personalizado '$lutName'?")
+                            .setPositiveButton("Sim") { _, _ ->
+                                file.delete()
+                                service.setLut("Nenhum")
+                                dialog.dismiss()
+                                showSettingsBottomSheet()
+                            }
+                            .setNegativeButton("Não", null)
+                            .show()
+                    }
+                }
+                true
+            }
+            
+            val btnImportCube = view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnImportCube)
+            btnImportCube.setOnClickListener {
+                cubePickerLauncher.launch(arrayOf("*/*"))
+            }
+            
             // Re-populate on camera switch
             spinnerCamera.setOnItemClickListener { _, _, position, _ ->
                 service.selectCamera(position)
@@ -295,6 +376,8 @@ class MainActivity : AppCompatActivity() {
             }, 500)
         }
 
+        dialog.setOnDismissListener { activeDialog = null }
+        activeDialog = dialog
         dialog.show()
     }
 

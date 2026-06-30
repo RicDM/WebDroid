@@ -66,6 +66,7 @@ class CameraService : LifecycleService() {
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
+    private var previewUseCase: Preview? = null
 
     // Multi-camera support
     private var selectedCameraIndex = 0
@@ -95,6 +96,8 @@ class CameraService : LifecycleService() {
     @Volatile private var cameraRotationDegrees = 0
     @Volatile private var manualRotation = 0f
     @Volatile private var isMirrored = false
+    @Volatile private var deviceRotation = android.view.Surface.ROTATION_90
+    private var orientationEventListener: android.view.OrientationEventListener? = null
 
     private var displaySurface: Surface? = null
     @Volatile private var displayWidth = 1
@@ -163,6 +166,38 @@ class CameraService : LifecycleService() {
                         "TOGGLE_BOKEH" -> {
                             setBokehEnabled(!isBokehEnabled())
                         }
+                        "SET_LUT" -> {
+                            if (parts.size == 3) {
+                                val lutName = parts[2]
+                                Handler(Looper.getMainLooper()).post { setLut(lutName) }
+                            }
+                        }
+                        "IMPORT_CUBE" -> {
+                            if (parts.size >= 4) {
+                                val lutName = parts[2]
+                                val base64Data = parts.subList(3, parts.size).joinToString(":")
+                                Thread {
+                                    try {
+                                        val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+                                        val inputStream = java.io.ByteArrayInputStream(bytes)
+                                        val bitmap = CubeParser.parseCubeAndGenerateBitmap(inputStream)
+                                        if (bitmap != null) {
+                                            val safeName = lutName.replace(".cube", "", ignoreCase = true).replace(" ", "_")
+                                            val file = java.io.File(filesDir, "lut_$safeName.png")
+                                            val out = java.io.FileOutputStream(file)
+                                            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                                            out.close()
+                                            bitmap.recycle()
+                                            Handler(Looper.getMainLooper()).post { 
+                                                setLut(safeName)
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        Log.e(TAG, "Error importing CUBE via TCP", e)
+                                    }
+                                }.start()
+                            }
+                        }
                         "GET_CAMERAS" -> {
                             val names = getAvailableCameraNames().joinToString(";")
                             cameraEncoder.sendCommandReply("REPLY:CAMERAS:${names}")
@@ -222,6 +257,23 @@ class CameraService : LifecycleService() {
         // Pre-warm GL thread so it's ready when SurfaceView appears
         preWarmGlThread()
 
+        orientationEventListener = object : android.view.OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == android.view.OrientationEventListener.ORIENTATION_UNKNOWN) return
+                val newRotation = when (orientation) {
+                    in 45..134 -> android.view.Surface.ROTATION_270
+                    in 225..314 -> android.view.Surface.ROTATION_90
+                    else -> return // Ignore portrait modes
+                }
+                
+                if (deviceRotation != newRotation) {
+                    deviceRotation = newRotation
+                    previewUseCase?.targetRotation = newRotation
+                }
+            }
+        }
+        orientationEventListener?.enable()
+
         lifecycleScope.launch {
             cameraEncoder.startServer()
         }
@@ -240,6 +292,7 @@ class CameraService : LifecycleService() {
     override fun onDestroy() {
         super.onDestroy()
         Log.i(TAG, "CameraService destroyed")
+        orientationEventListener?.disable()
         releaseGl()
         cameraEncoder.stopServer()
         releaseWakeLock()
@@ -293,6 +346,59 @@ class CameraService : LifecycleService() {
     private var targetFps = 30
     private var isBokehEnabled = true
     private var bitrateLevel = 1
+    private var currentLutName: String = "Nenhum"
+
+    fun getAvailableLuts(): List<String> {
+        val list = mutableListOf("Nenhum", "Cinematic", "P&B", "Quente")
+        val files = filesDir.listFiles()
+        if (files != null) {
+            for (f in files) {
+                if (f.name.startsWith("lut_") && f.name.endsWith(".png")) {
+                    val lutName = f.name.removePrefix("lut_").removeSuffix(".png")
+                    list.add(lutName)
+                }
+            }
+        }
+        return list
+    }
+
+    fun setLut(lutName: String) {
+        currentLutName = lutName
+        getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
+            .edit().putString("currentLutName", lutName).apply()
+        
+        glHandler?.post {
+            val resId = when (lutName) {
+                "Neutral" -> R.drawable.lut_neutral
+                "Cinematic" -> R.drawable.lut_cinematic
+                "P&B" -> R.drawable.lut_bw
+                "Quente" -> R.drawable.lut_warm
+                else -> 0
+            }
+            if (resId != 0) {
+                val options = android.graphics.BitmapFactory.Options()
+                options.inScaled = false
+                val bitmap = android.graphics.BitmapFactory.decodeResource(resources, resId, options)
+                textureRenderer?.setLutBitmap(bitmap)
+                bitmap?.recycle()
+            } else if (lutName != "Nenhum") {
+                val file = java.io.File(filesDir, "lut_$lutName.png")
+                if (file.exists()) {
+                    val options = android.graphics.BitmapFactory.Options()
+                    options.inScaled = false
+                    val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
+                    textureRenderer?.setLutBitmap(bitmap)
+                    bitmap?.recycle()
+                } else {
+                    textureRenderer?.setLutBitmap(null)
+                }
+            } else {
+                textureRenderer?.setLutBitmap(null)
+            }
+        }
+    }
+    
+    fun getCurrentLutName(): String = currentLutName
 
     fun getBitrateLevel(): Int = bitrateLevel
     var camera: androidx.camera.core.Camera? = null
@@ -451,6 +557,7 @@ class CameraService : LifecycleService() {
         targetResolutionHeight = prefs.getInt("targetResolutionHeight", 1080)
         targetFps = prefs.getInt("targetFps", 30)
         isBokehEnabled = prefs.getBoolean("isBokehEnabled", true)
+        currentLutName = prefs.getString("currentLutName", "Nenhum") ?: "Nenhum"
         
         val savedBitrate = prefs.getInt("videoBitrate", 15_000_000)
         cameraEncoder.setVideoBitrate(savedBitrate)
@@ -681,6 +788,9 @@ class CameraService : LifecycleService() {
         val renderer = TextureRenderer()
         renderer.init()
         textureRenderer = renderer
+        
+        // Load initial LUT
+        setLut(currentLutName)
 
         // Create display EGL surface
         displaySurface?.let {
@@ -846,13 +956,14 @@ class CameraService : LifecycleService() {
 
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(resolutionSelector)
-            .setTargetRotation(android.view.Surface.ROTATION_90)
+            .setTargetRotation(deviceRotation)
             
         // Use Camera2Interop to set the target FPS range
         val ext = androidx.camera.camera2.interop.Camera2Interop.Extender(previewBuilder)
         ext.setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, android.util.Range(targetFps, targetFps))
 
         val preview = previewBuilder.build()
+        previewUseCase = preview
 
         // Provide our SurfaceTexture as the preview surface.
         preview.setSurfaceProvider { request ->
