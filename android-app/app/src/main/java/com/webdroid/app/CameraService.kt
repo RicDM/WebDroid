@@ -437,12 +437,33 @@ class CameraService : LifecycleService() {
         return sizes.toList().sortedBy { it.width * it.height }
     }
 
-    @androidx.annotation.OptIn(androidx.camera.camera2.interop.ExperimentalCamera2Interop::class)
     fun getSupportedFpsRanges(): List<android.util.Range<Int>> {
         val option = availableCameraOptions.getOrNull(selectedCameraIndex) ?: return emptyList()
-        val cam2Info = androidx.camera.camera2.interop.Camera2CameraInfo.from(option.logicalInfo)
-        val ranges = cam2Info.getCameraCharacteristic(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-        return ranges?.toList() ?: emptyList()
+        val cameraManager = getSystemService(android.content.Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        
+        try {
+            val cam2Info = androidx.camera.camera2.interop.Camera2CameraInfo.from(option.logicalInfo)
+            val logicalId = cam2Info.cameraId
+            val idToQuery = option.physicalId ?: logicalId
+            
+            val chars = cameraManager.getCameraCharacteristics(idToQuery)
+            val aeRanges = chars.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList() ?: emptyList()
+            
+            // Extract unique ranges. If 60 is hidden in high speed, let's just add it manually if high speed supports it.
+            val map = chars.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val highSpeedRanges = try {
+                map?.highSpeedVideoFpsRanges?.toList() ?: emptyList()
+            } catch (e: Exception) { emptyList() }
+            
+            val allRanges = mutableListOf<android.util.Range<Int>>()
+            allRanges.addAll(aeRanges)
+            allRanges.addAll(highSpeedRanges)
+            
+            return allRanges
+        } catch (e: Exception) {
+            Log.e(TAG, "Error getting fps ranges", e)
+            return emptyList()
+        }
     }
 
     fun getAvailableCameraNames(): List<String> {
@@ -570,6 +591,25 @@ class CameraService : LifecycleService() {
         isBokehEnabled = prefs.getBoolean("isBokehEnabled", true)
         currentLutName = prefs.getString("currentLutName", "Nenhum") ?: "Nenhum"
         
+        val savedTemp = prefs.getFloat("temperature", 5000f)
+        val savedTint = prefs.getFloat("tint", 0f)
+        val savedExp = prefs.getFloat("exposure", 0f)
+        val savedHigh = prefs.getFloat("highlights", 0f)
+        val savedShad = prefs.getFloat("shadows", 0f)
+        val savedSharp = prefs.getFloat("sharpness", 0f)
+        val savedSat = prefs.getFloat("saturation", 0f)
+        
+        // Se o renderer já existir, aplica. Se não, no init() será aplicado.
+        textureRenderer?.let {
+            it.temperature = savedTemp
+            it.tint = savedTint
+            it.exposure = savedExp
+            it.highlights = savedHigh
+            it.shadows = savedShad
+            it.sharpness = savedSharp
+            it.saturation = savedSat
+        }
+        
         val savedBitrate = prefs.getInt("videoBitrate", 15_000_000)
         cameraEncoder.setVideoBitrate(savedBitrate)
     }
@@ -590,7 +630,7 @@ class CameraService : LifecycleService() {
     fun getCurrentTargetResolutionHeight() = targetResolutionHeight
     fun getCurrentTargetFps() = targetFps
 
-    private fun saveSettings() {
+    fun saveSettings() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
         prefs.edit().apply {
             putInt("selectedCameraIndex", selectedCameraIndex)
@@ -600,6 +640,15 @@ class CameraService : LifecycleService() {
             putInt("targetResolutionHeight", targetResolutionHeight)
             putInt("targetFps", targetFps)
             putBoolean("isBokehEnabled", isBokehEnabled)
+            textureRenderer?.let {
+                putFloat("temperature", it.temperature)
+                putFloat("tint", it.tint)
+                putFloat("exposure", it.exposure)
+                putFloat("highlights", it.highlights)
+                putFloat("shadows", it.shadows)
+                putFloat("sharpness", it.sharpness)
+                putFloat("saturation", it.saturation)
+            }
         }.apply()
     }
 
@@ -635,6 +684,16 @@ class CameraService : LifecycleService() {
                 bindCameraUseCases()
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    fun startFocusAndMetering(x: Float, y: Float, width: Int, height: Int) {
+        val cameraControl = camera?.cameraControl ?: return
+        val factory = androidx.camera.core.SurfaceOrientedMeteringPointFactory(width.toFloat(), height.toFloat())
+        val point = factory.createPoint(x, y)
+        val action = androidx.camera.core.FocusMeteringAction.Builder(point, androidx.camera.core.FocusMeteringAction.FLAG_AF)
+            .setAutoCancelDuration(3, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        cameraControl.startFocusAndMetering(action)
     }
 
     /**
@@ -800,6 +859,16 @@ class CameraService : LifecycleService() {
         renderer.init()
         textureRenderer = renderer
         
+        // Restore loaded settings to the new renderer
+        val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
+        renderer.temperature = prefs.getFloat("temperature", 5000f)
+        renderer.tint = prefs.getFloat("tint", 0f)
+        renderer.exposure = prefs.getFloat("exposure", 0f)
+        renderer.highlights = prefs.getFloat("highlights", 0f)
+        renderer.shadows = prefs.getFloat("shadows", 0f)
+        renderer.sharpness = prefs.getFloat("sharpness", 0f)
+        renderer.saturation = prefs.getFloat("saturation", 0f)
+        
         // Load initial LUT
         setLut(currentLutName)
 
@@ -876,27 +945,25 @@ class CameraService : LifecycleService() {
 
             // Render to display surface (if available)
             displayEglSurface?.let { surface ->
-                if (isClientConnected) {
-                    EGL14.eglMakeCurrent(display, surface, surface, eglContext)
-                    
-                    val camRatio = cameraWidth.toFloat() / cameraHeight.toFloat()
-                    val viewRatio = displayWidth.toFloat() / displayHeight.toFloat()
-                    var vpX = 0
-                    var vpY = 0
-                    var vpWidth = displayWidth
-                    var vpHeight = displayHeight
+                EGL14.eglMakeCurrent(display, surface, surface, eglContext)
+                
+                val camRatio = cameraWidth.toFloat() / cameraHeight.toFloat()
+                val viewRatio = displayWidth.toFloat() / displayHeight.toFloat()
+                var vpX = 0
+                var vpY = 0
+                var vpWidth = displayWidth
+                var vpHeight = displayHeight
 
-                    if (viewRatio > camRatio) {
-                        vpWidth = (displayHeight * camRatio).toInt()
-                        vpX = (displayWidth - vpWidth) / 2
-                    } else {
-                        vpHeight = (displayWidth / camRatio).toInt()
-                        vpY = (displayHeight - vpHeight) / 2
-                    }
-
-                    textureRenderer?.drawFBO(vpX, vpY, vpWidth, vpHeight)
-                    EGL14.eglSwapBuffers(display, surface)
+                if (viewRatio > camRatio) {
+                    vpWidth = (displayHeight * camRatio).toInt()
+                    vpX = (displayWidth - vpWidth) / 2
+                } else {
+                    vpHeight = (displayWidth / camRatio).toInt()
+                    vpY = (displayHeight - vpHeight) / 2
                 }
+
+                textureRenderer?.drawFBO(vpX, vpY, vpWidth, vpHeight)
+                EGL14.eglSwapBuffers(display, surface)
             }
 
         } catch (e: Exception) {

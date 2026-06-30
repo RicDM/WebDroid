@@ -13,6 +13,7 @@ desktop-receiver/Cargo.lock
 # Python
 __pycache__/
 *.pyc
+venv/
 
 # IDEs
 .vscode/
