@@ -179,6 +179,11 @@ class CameraService : LifecycleService() {
                         "SET_SHADOWS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.shadows = it } }
                         "SET_SHARPNESS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.sharpness = it } }
                         "SET_SATURATION" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.saturation = it } }
+                        "SET_ZOOM" -> {
+                            parts[2].toFloatOrNull()?.let { ratio ->
+                                Handler(Looper.getMainLooper()).post { setZoomRatio(ratio) }
+                            }
+                        }
                         "IMPORT_CUBE" -> {
                             if (parts.size >= 4) {
                                 val lutName = parts[2]
@@ -532,6 +537,17 @@ class CameraService : LifecycleService() {
     
     fun doesCurrentCameraSupport4K(): Boolean {
         return availableCameraOptions.getOrNull(selectedCameraIndex)?.supports4K ?: false
+    }
+
+    fun setZoomRatio(ratio: Float) {
+        camera?.cameraControl?.setZoomRatio(ratio)
+        val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
+        prefs.edit().putFloat("zoom_cam_$selectedCameraIndex", ratio).apply()
+        Log.i(TAG, "Zoom changed to $ratio")
+    }
+    
+    fun getCurrentZoomRatio(): Float {
+        return getSavedZoomRatioForCurrentCamera()
     }
     
     fun getCurrentEstimatedBitrateMbps(): Float {

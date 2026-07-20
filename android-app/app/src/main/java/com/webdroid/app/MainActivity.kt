@@ -473,6 +473,29 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
 
+            // --- Zoom ---
+            val tvZoom = view.findViewById<android.widget.TextView>(R.id.tvZoom)
+            val seekZoom = view.findViewById<android.widget.SeekBar>(R.id.seekZoom)
+            
+            // max zoom ratio arbitrarily set to 5.0 for slider (0 to 100 maps to 1.0 to 5.0)
+            val minZoom = 1.0f
+            val maxZoom = 5.0f
+            
+            val initialZoom = service.getCurrentZoomRatio().coerceAtLeast(1f)
+            val initialProgress = ((initialZoom - minZoom) / (maxZoom - minZoom) * 100).toInt()
+            seekZoom.progress = initialProgress
+            tvZoom.text = "Zoom: ${String.format("%.1f", initialZoom)}x"
+
+            seekZoom.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val ratio = minZoom + (progress / 100f) * (maxZoom - minZoom)
+                    tvZoom.text = "Zoom: ${String.format("%.1f", ratio)}x"
+                    service.setZoomRatio(ratio)
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+
             // --- Bitrate ---
             val bitrate = service.getBitrateLevel()
             tgBitrate.check(when (bitrate) {

@@ -15,7 +15,22 @@ current_process = None
 preview_process = None
 preview_enabled = False
 
+def check_adb_and_launch_app():
+    try:
+        result = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=2)
+        if "device\n" in result.stdout or "device\r\n" in result.stdout:
+            print("Dispositivo USB detectado via ADB. Configurando ponte e iniciando WebDroid...")
+            subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_WAKEUP"], capture_output=True, timeout=2)
+            subprocess.run(["adb", "shell", "wm", "dismiss-keyguard"], capture_output=True, timeout=2)
+            subprocess.run(["adb", "forward", "tcp:54321", "tcp:54321"], capture_output=True, timeout=2)
+            subprocess.run(["adb", "forward", "tcp:54322", "tcp:54322"], capture_output=True, timeout=2)
+            subprocess.run(["adb", "shell", "am", "start", "-n", "com.webdroid.app/.MainActivity"], capture_output=True, timeout=2)
+    except Exception as e:
+        print(f"Aviso: Automação ADB falhou ou dispositivo não conectado: {e}")
+
 def start_receiver():
+    threading.Thread(target=check_adb_and_launch_app, daemon=True).start()
+    
     global current_process
     if current_process is None or current_process.poll() is not None:
         try:
@@ -103,14 +118,18 @@ def check_preview_status():
 class SettingsWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title="WebDroid Configs")
-        self.set_default_size(300, 300)
-        self.set_border_width(10)
+        self.set_default_size(320, 500)
         self.set_position(Gtk.WindowPosition.CENTER)
         
         self.connect("delete-event", self.on_delete_event)
 
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.add(scroll)
+
         vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.add(vbox)
+        vbox.set_border_width(10)
+        scroll.add(vbox)
 
         # Camera
         vbox.pack_start(Gtk.Label(label="Câmera:"), False, False, 0)
@@ -118,6 +137,17 @@ class SettingsWindow(Gtk.Window):
         self.camera_combo.connect("changed", self.on_camera_changed)
         vbox.pack_start(self.camera_combo, False, False, 0)
         self.updating_cameras = False
+
+        # Zoom
+        vbox.pack_start(Gtk.Label(label="Zoom:"), False, False, 0)
+        hbox_zoom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        adj_zoom = Gtk.Adjustment(value=1.0, lower=1.0, upper=5.0, step_increment=0.1, page_increment=0.5, page_size=0)
+        self.scale_zoom = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj_zoom)
+        self.scale_zoom.set_digits(1)
+        self.scale_zoom.set_value_pos(Gtk.PositionType.RIGHT)
+        self.scale_zoom.connect("value-changed", lambda w: send_cmd(f"CMD:SET_ZOOM:{w.get_value()}"))
+        hbox_zoom.pack_start(self.scale_zoom, True, True, 0)
+        vbox.pack_start(hbox_zoom, False, False, 0)
 
         # Resolution
         vbox.pack_start(Gtk.Label(label="Resolução:"), False, False, 0)
@@ -192,6 +222,32 @@ class SettingsWindow(Gtk.Window):
         hbox_presets.pack_start(btn_cine, True, True, 0)
 
         vbox.pack_start(hbox_presets, False, False, 0)
+        
+        # Controles Manuais
+        vbox.pack_start(Gtk.Label(label="Controles Manuais:"), False, False, 0)
+
+        def create_slider(name, min_val, max_val, default_val, step, digits, cmd_prefix):
+            hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            lbl = Gtk.Label(label=name)
+            lbl.set_size_request(80, -1)
+            hbox.pack_start(lbl, False, False, 0)
+            
+            adj = Gtk.Adjustment(value=default_val, lower=min_val, upper=max_val, step_increment=step, page_increment=step*10, page_size=0)
+            scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj)
+            scale.set_digits(digits)
+            scale.set_value_pos(Gtk.PositionType.RIGHT)
+            scale.connect("value-changed", lambda w: send_cmd(f"{cmd_prefix}:{w.get_value()}"))
+            hbox.pack_start(scale, True, True, 0)
+            return hbox
+
+        vbox.pack_start(create_slider("Temp", 2500, 8500, 5000, 50, 0, "CMD:SET_TEMP"), False, False, 0)
+        vbox.pack_start(create_slider("Tint", -100, 100, 0, 1, 0, "CMD:SET_TINT"), False, False, 0)
+        vbox.pack_start(create_slider("Exp", -2.0, 2.0, 0, 0.1, 1, "CMD:SET_EXPOSURE"), False, False, 0)
+        vbox.pack_start(create_slider("High", -100, 100, 0, 1, 0, "CMD:SET_HIGHLIGHTS"), False, False, 0)
+        vbox.pack_start(create_slider("Shad", -100, 100, 0, 1, 0, "CMD:SET_SHADOWS"), False, False, 0)
+        vbox.pack_start(create_slider("Sharp", -100, 100, 0, 1, 0, "CMD:SET_SHARPNESS"), False, False, 0)
+        vbox.pack_start(create_slider("Sat", -100, 100, 0, 1, 0, "CMD:SET_SATURATION"), False, False, 0)
+
 
         # LUT / Filtros
         vbox.pack_start(Gtk.Label(label="Filtro de Cor (LUT):"), False, False, 0)
@@ -322,6 +378,16 @@ def quit_app(widget):
     if preview_process is not None:
         preview_process.terminate()
     stop_receiver()
+    
+    try:
+        result = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=1)
+        if "device\n" in result.stdout or "device\r\n" in result.stdout:
+            print("Fechando WebDroid no celular...")
+            subprocess.run(["adb", "shell", "am", "force-stop", "com.webdroid.app"], capture_output=True, timeout=2)
+            subprocess.run(["adb", "forward", "--remove-all"], capture_output=True, timeout=2)
+    except:
+        pass
+        
     Gtk.main_quit()
 
 def build_menu():
