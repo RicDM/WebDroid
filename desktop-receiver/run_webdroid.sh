@@ -1,4 +1,6 @@
 #!/bin/bash
 cd "$(dirname "$0")"
-source venv/bin/activate
-python tray_app.py
+if [ -d "venv" ]; then
+    source venv/bin/activate
+fi
+python3 tray_app.py "$@"

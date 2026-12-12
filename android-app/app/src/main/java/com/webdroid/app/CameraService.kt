@@ -22,6 +22,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import androidx.annotation.RequiresApi
 import android.util.Log
 import android.util.Size
 import android.view.Surface
@@ -40,6 +41,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
@@ -60,9 +62,15 @@ class CameraService : LifecycleService() {
     var isClientConnected: Boolean = false
         private set
 
+    val isStreaming: Boolean
+        get() = cameraEncoder.isStreaming || isClientConnected
+
     private val binder = LocalBinder()
     private val cameraEncoder = CameraEncoder()
+
     private var wakeLock: PowerManager.WakeLock? = null
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+    private var isThermalThrottling = false
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var extensionsManager: ExtensionsManager? = null
@@ -135,7 +143,7 @@ class CameraService : LifecycleService() {
         cameraEncoder.commandListener = object : CameraEncoder.CommandListener {
             override fun onCommandReceived(command: String) {
                 // E.g., CMD:SET_RES:1920:1080
-                val parts = command.trim().split(":")
+                val parts = command.trim().split(":", limit = 4)
                 if (parts.size >= 2 && parts[0] == "CMD") {
                     when (parts[1]) {
                         "SET_RES" -> {
@@ -179,6 +187,35 @@ class CameraService : LifecycleService() {
                         "SET_SHADOWS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.shadows = it } }
                         "SET_SHARPNESS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.sharpness = it } }
                         "SET_SATURATION" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.saturation = it } }
+                        "SET_GAMMA" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.gamma = it } }
+                        "SET_BLACKLEVEL" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.blackLevel = it } }
+                        "SET_CONTRAST" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.contrast = it } }
+                        "SET_BRIGHTNESS" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.brightness = it } }
+                        "SET_CLARITY" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.clarity = it } }
+                        "SET_HUE" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.hue = it } }
+                        "SET_VIGNETTE" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.vignette = it } }
+                        "SET_SMOOTHING" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.skinSmoothing = it } }
+                        "SET_DENOISE" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.denoise = it } }
+                        "SET_VIBRANCE" -> { parts[2].toFloatOrNull()?.let { textureRenderer?.vibrance = it } }
+                        "SET_LOG_PROFILE" -> {
+                            parts[2].toIntOrNull()?.let {
+                                textureRenderer?.logProfile = it
+                                saveSettings()
+                            }
+                        }
+                        "SET_LOG_INTENSITY" -> {
+                            parts[2].toFloatOrNull()?.let {
+                                textureRenderer?.logIntensity = it
+                                saveSettings()
+                            }
+                        }
+                        "SET_LUT_INTENSITY" -> {
+                            parts[2].toFloatOrNull()?.let {
+                                textureRenderer?.lutIntensity = it.coerceIn(0f, 100f)
+                                saveSettings()
+                            }
+                        }
+                        "RESET_COLOR_MIX" -> { textureRenderer?.resetColorMix() }
                         "SET_ZOOM" -> {
                             parts[2].toFloatOrNull()?.let { ratio ->
                                 Handler(Looper.getMainLooper()).post { setZoomRatio(ratio) }
@@ -187,14 +224,14 @@ class CameraService : LifecycleService() {
                         "IMPORT_CUBE" -> {
                             if (parts.size >= 4) {
                                 val lutName = parts[2]
-                                val base64Data = parts.subList(3, parts.size).joinToString(":")
+                                val base64Data = parts[3]
                                 Thread {
                                     try {
                                         val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
                                         val inputStream = java.io.ByteArrayInputStream(bytes)
                                         val bitmap = CubeParser.parseCubeAndGenerateBitmap(inputStream)
                                         if (bitmap != null) {
-                                            val safeName = lutName.replace(".cube", "", ignoreCase = true).replace(" ", "_")
+                                            val safeName = lutName.replace(".cube", "", ignoreCase = true).replace(".CUBE", "").replace(" ", "_")
                                             val file = java.io.File(filesDir, "lut_$safeName.png")
                                             val out = java.io.FileOutputStream(file)
                                             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
@@ -203,9 +240,17 @@ class CameraService : LifecycleService() {
                                             Handler(Looper.getMainLooper()).post { 
                                                 setLut(safeName)
                                             }
+                                            val luts = getAvailableLuts().joinToString(";")
+                                            cameraEncoder.sendCommandReply("REPLY:LUTS:${luts}")
+                                            cameraEncoder.sendCommandReply("REPLY:CURRENT_LUT:${safeName}")
+                                            Log.i(TAG, "LUT '$safeName' importado e aplicado com sucesso!")
+                                        } else {
+                                            Log.e(TAG, "CubeParser falhou ao processar '$lutName'")
+                                            cameraEncoder.sendCommandReply("REPLY:ERROR:Falha ao converter .cube (formato incompatível)")
                                         }
                                     } catch (e: Exception) {
                                         Log.e(TAG, "Error importing CUBE via TCP", e)
+                                        cameraEncoder.sendCommandReply("REPLY:ERROR:Erro ao importar LUT: ${e.message}")
                                     }
                                 }.start()
                             }
@@ -226,6 +271,37 @@ class CameraService : LifecycleService() {
                                 }
                             }
                         }
+                        "QUIT_APP" -> {
+                            Log.i(TAG, "QUIT_APP received from desktop. Closing app on phone...")
+                            Handler(Looper.getMainLooper()).post {
+                                try {
+                                    MainActivity.instance?.finishAffinity()
+                                } catch (_: Exception) {}
+                                stopSelf()
+                                android.os.Process.killProcess(android.os.Process.myPid())
+                            }
+                        }
+                        else -> {
+                            if (parts[1].startsWith("SET_MIX_HUE_")) {
+                                val idx = parts[1].removePrefix("SET_MIX_HUE_").toIntOrNull()
+                                val v = parts.getOrNull(2)?.toFloatOrNull()
+                                if (idx != null && v != null && idx in 0..7) {
+                                    textureRenderer?.setColorMixHue(idx, v)
+                                }
+                            } else if (parts[1].startsWith("SET_MIX_SAT_")) {
+                                val idx = parts[1].removePrefix("SET_MIX_SAT_").toIntOrNull()
+                                val v = parts.getOrNull(2)?.toFloatOrNull()
+                                if (idx != null && v != null && idx in 0..7) {
+                                    textureRenderer?.setColorMixSat(idx, v)
+                                }
+                            } else if (parts[1].startsWith("SET_MIX_LUM_")) {
+                                val idx = parts[1].removePrefix("SET_MIX_LUM_").toIntOrNull()
+                                val v = parts.getOrNull(2)?.toFloatOrNull()
+                                if (idx != null && v != null && idx in 0..7) {
+                                    textureRenderer?.setColorMixLum(idx, v)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -236,8 +312,33 @@ class CameraService : LifecycleService() {
         loadSettings()
         
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, createNotification())
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID, 
+                    createNotification(), 
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, createNotification())
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to start foreground with camera type: ${e.message}, trying fallback")
+            try {
+                startForeground(NOTIFICATION_ID, createNotification())
+            } catch (e2: Exception) {
+                Log.e(TAG, "Failed standard startForeground: ${e2.message}")
+            }
+        }
         acquireWakeLock()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
+                handleThermalStatusChanged(status)
+            }
+            powerManager.addThermalStatusListener(thermalListener!!)
+        }
 
         cameraEncoder.onClientConnected = {
             isClientConnected = true
@@ -290,8 +391,20 @@ class CameraService : LifecycleService() {
         }
         orientationEventListener?.enable()
 
-        lifecycleScope.launch {
-            cameraEncoder.startServer()
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                cameraEncoder.startServer()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in cameraEncoder.startServer", e)
+            }
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                NetworkDiscovery.startDiscoveryResponder(applicationContext)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error in NetworkDiscovery.startDiscoveryResponder", e)
+            }
         }
     }
 
@@ -308,10 +421,42 @@ class CameraService : LifecycleService() {
     override fun onDestroy() {
         super.onDestroy()
         Log.i(TAG, "CameraService destroyed")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermalListener != null) {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            powerManager.removeThermalStatusListener(thermalListener!!)
+        }
         orientationEventListener?.disable()
         releaseGl()
         cameraEncoder.stopServer()
         releaseWakeLock()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun handleThermalStatusChanged(status: Int) {
+        Log.i(TAG, "Thermal status changed to: $status")
+        when (status) {
+            PowerManager.THERMAL_STATUS_SEVERE, PowerManager.THERMAL_STATUS_CRITICAL, PowerManager.THERMAL_STATUS_EMERGENCY -> {
+                if (!isThermalThrottling) {
+                    isThermalThrottling = true
+                    Log.w(TAG, "Device is getting too hot! Throttling down FPS and Bitrate.")
+                    // Fallback to 30 FPS and lowest bitrate to save device
+                    if (targetFps > 30) {
+                        setTargetFps(30)
+                    }
+                    if (bitrateLevel > 0) {
+                        setVideoBitrateLevel(0)
+                    }
+                }
+            }
+            PowerManager.THERMAL_STATUS_NONE, PowerManager.THERMAL_STATUS_LIGHT -> {
+                if (isThermalThrottling) {
+                    isThermalThrottling = false
+                    Log.i(TAG, "Device cooled down. Restoring settings from preferences.")
+                    loadSettings()
+                    Handler(Looper.getMainLooper()).post { bindCameraUseCases() }
+                }
+            }
+        }
     }
 
     // ==================== Public API ====================
@@ -371,7 +516,9 @@ class CameraService : LifecycleService() {
             for (f in files) {
                 if (f.name.startsWith("lut_") && f.name.endsWith(".png")) {
                     val lutName = f.name.removePrefix("lut_").removeSuffix(".png")
-                    list.add(lutName)
+                    if (!list.contains(lutName)) {
+                        list.add(lutName)
+                    }
                 }
             }
         }
@@ -384,6 +531,11 @@ class CameraService : LifecycleService() {
             .edit().putString("currentLutName", lutName).apply()
         
         glHandler?.post {
+            val display = eglDisplay ?: return@post
+            val context = eglContext ?: return@post
+            val curSurface = displayEglSurface ?: encoderEglSurface ?: pbufferSurface ?: return@post
+            EGL14.eglMakeCurrent(display, curSurface, curSurface, context)
+
             val resId = when (lutName) {
                 "Neutral" -> R.drawable.lut_neutral
                 "Cinematic" -> R.drawable.lut_cinematic
@@ -598,7 +750,7 @@ class CameraService : LifecycleService() {
 
     private fun loadSettings() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
-        selectedCameraIndex = prefs.getInt("selectedCameraIndex", 0)
+        selectedCameraIndex = prefs.getInt("selectedCameraIndex", -1)
         manualRotation = prefs.getFloat("manualRotation", 0f)
         isMirrored = prefs.getBoolean("isMirrored", false)
         targetResolutionWidth = prefs.getInt("targetResolutionWidth", 1920)
@@ -614,6 +766,16 @@ class CameraService : LifecycleService() {
         val savedShad = prefs.getFloat("shadows", 0f)
         val savedSharp = prefs.getFloat("sharpness", 0f)
         val savedSat = prefs.getFloat("saturation", 0f)
+        val savedGamma = prefs.getFloat("gamma", 1.0f)
+        val savedBlack = prefs.getFloat("blackLevel", 0f)
+        val savedContrast = prefs.getFloat("contrast", 0f)
+        val savedBright = prefs.getFloat("brightness", 0f)
+        val savedClarity = prefs.getFloat("clarity", 0f)
+        val savedHue = prefs.getFloat("hue", 0f)
+        val savedVignette = prefs.getFloat("vignette", 0f)
+        val savedSmooth = prefs.getFloat("skinSmoothing", 0f)
+        val savedDenoise = prefs.getFloat("denoise", 50f)
+        val savedVibrance = prefs.getFloat("vibrance", 0f)
         
         // Se o renderer já existir, aplica. Se não, no init() será aplicado.
         textureRenderer?.let {
@@ -624,6 +786,25 @@ class CameraService : LifecycleService() {
             it.shadows = savedShad
             it.sharpness = savedSharp
             it.saturation = savedSat
+            it.gamma = savedGamma
+            it.blackLevel = savedBlack
+            it.contrast = savedContrast
+            it.brightness = savedBright
+            it.clarity = savedClarity
+            it.hue = savedHue
+            it.vignette = savedVignette
+            it.skinSmoothing = savedSmooth
+            it.denoise = savedDenoise
+            it.vibrance = savedVibrance
+            it.logProfile = prefs.getInt("logProfile", 0)
+            it.logIntensity = prefs.getFloat("logIntensity", 100f)
+            it.lutIntensity = prefs.getFloat("lutIntensity", 100f)
+
+            for (i in 0..7) {
+                it.setColorMixHue(i, prefs.getFloat("mixHue_$i", 0f))
+                it.setColorMixSat(i, prefs.getFloat("mixSat_$i", 0f))
+                it.setColorMixLum(i, prefs.getFloat("mixLum_$i", 0f))
+            }
         }
         
         val savedBitrate = prefs.getInt("videoBitrate", 15_000_000)
@@ -646,6 +827,22 @@ class CameraService : LifecycleService() {
     fun getCurrentTargetResolutionHeight() = targetResolutionHeight
     fun getCurrentTargetFps() = targetFps
 
+    fun getLogProfile(): Int = textureRenderer?.logProfile ?: 0
+    fun setLogProfile(profile: Int) {
+        textureRenderer?.logProfile = profile
+        saveSettings()
+    }
+    fun getLogIntensity(): Float = textureRenderer?.logIntensity ?: 100f
+    fun setLogIntensity(intensity: Float) {
+        textureRenderer?.logIntensity = intensity
+        saveSettings()
+    }
+    fun getLutIntensity(): Float = textureRenderer?.lutIntensity ?: 100f
+    fun setLutIntensity(intensity: Float) {
+        textureRenderer?.lutIntensity = intensity.coerceIn(0f, 100f)
+        saveSettings()
+    }
+
     fun saveSettings() {
         val prefs = getSharedPreferences("WebDroidPrefs", Context.MODE_PRIVATE)
         prefs.edit().apply {
@@ -664,6 +861,24 @@ class CameraService : LifecycleService() {
                 putFloat("shadows", it.shadows)
                 putFloat("sharpness", it.sharpness)
                 putFloat("saturation", it.saturation)
+                putFloat("gamma", it.gamma)
+                putFloat("blackLevel", it.blackLevel)
+                putFloat("contrast", it.contrast)
+                putFloat("brightness", it.brightness)
+                putFloat("clarity", it.clarity)
+                putFloat("hue", it.hue)
+                putFloat("vignette", it.vignette)
+                putFloat("skinSmoothing", it.skinSmoothing)
+                putFloat("denoise", it.denoise)
+                putFloat("vibrance", it.vibrance)
+                putInt("logProfile", it.logProfile)
+                putFloat("logIntensity", it.logIntensity)
+                putFloat("lutIntensity", it.lutIntensity)
+                for (i in 0..7) {
+                    putFloat("mixHue_$i", it.mixHue[i])
+                    putFloat("mixSat_$i", it.mixSat[i])
+                    putFloat("mixLum_$i", it.mixLum[i])
+                }
             }
         }.apply()
     }
@@ -756,7 +971,7 @@ class CameraService : LifecycleService() {
 
                 // Add the logical camera itself
                 val logicalSupports4K = check4KSupport(chars)
-                options.add(CameraOption("$logicalFacing Principal (Auto)", logicalInfo, null, null, logicalSupports4K))
+                options.add(CameraOption("$logicalFacing Wide (Principal 1x)", logicalInfo, null, 1.0f, logicalSupports4K))
 
                 if (physicalIds.isNotEmpty()) {
                     for (physId in physicalIds) {
@@ -769,15 +984,15 @@ class CameraService : LifecycleService() {
                             val fl = focalLengths[0]
                             when {
                                 fl < 3.0f -> {
-                                    lensType = "Ultrawide"
+                                    lensType = "Ultrawide (0.6x)"
                                     zoomRatio = 0.6f
                                 }
                                 fl > 6.0f -> {
-                                    lensType = "Telephoto"
-                                    zoomRatio = 2.5f
+                                    lensType = "Telephoto (3x)"
+                                    zoomRatio = 3.0f
                                 }
                                 else -> {
-                                    lensType = "Principal"
+                                    lensType = "Wide (Principal 1x)"
                                     zoomRatio = 1.0f
                                 }
                             }
@@ -794,9 +1009,14 @@ class CameraService : LifecycleService() {
         availableCameraOptions = options
         Log.i(TAG, "Discovered ${availableCameraOptions.size} camera options")
 
-        // Validate saved index
-        if (selectedCameraIndex >= availableCameraOptions.size) {
-            selectedCameraIndex = 0
+        // Define a câmera Traseira Wide (Principal 1x) como padrão
+        if (selectedCameraIndex < 0 || selectedCameraIndex >= availableCameraOptions.size) {
+            val wideIdx = availableCameraOptions.indexOfFirst { opt ->
+                opt.logicalInfo.lensFacing == androidx.camera.core.CameraSelector.LENS_FACING_BACK &&
+                opt.name.contains("Wide", ignoreCase = true) &&
+                !opt.name.contains("Ultrawide", ignoreCase = true)
+            }
+            selectedCameraIndex = if (wideIdx != -1) wideIdx else 0
         }
 
         // Notify UI
@@ -844,11 +1064,11 @@ class CameraService : LifecycleService() {
         val version = IntArray(2)
         EGL14.eglInitialize(eglDisplay, version, 0, version, 1)
 
-        val configAttribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8,
-            EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_ALPHA_SIZE, 8,
+        var configAttribs = intArrayOf(
+            EGL14.EGL_RED_SIZE, 10,
+            EGL14.EGL_GREEN_SIZE, 10,
+            EGL14.EGL_BLUE_SIZE, 10,
+            EGL14.EGL_ALPHA_SIZE, 2,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
             EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
             EGLExt.EGL_RECORDABLE_ANDROID, 1,
@@ -857,6 +1077,21 @@ class CameraService : LifecycleService() {
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
         EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)
+
+        if (numConfigs[0] == 0) {
+            Log.w(TAG, "10-bit EGL config failed, falling back to 8-bit")
+            configAttribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT or EGL14.EGL_PBUFFER_BIT,
+                EGLExt.EGL_RECORDABLE_ANDROID, 1,
+                EGL14.EGL_NONE
+            )
+            EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)
+        }
         eglConfig = configs[0]!!
 
         val contextAttribs = intArrayOf(
@@ -884,6 +1119,15 @@ class CameraService : LifecycleService() {
         renderer.shadows = prefs.getFloat("shadows", 0f)
         renderer.sharpness = prefs.getFloat("sharpness", 0f)
         renderer.saturation = prefs.getFloat("saturation", 0f)
+        renderer.gamma = prefs.getFloat("gamma", 1.0f)
+        renderer.blackLevel = prefs.getFloat("blackLevel", 0f)
+        renderer.contrast = prefs.getFloat("contrast", 0f)
+        renderer.brightness = prefs.getFloat("brightness", 0f)
+        renderer.clarity = prefs.getFloat("clarity", 0f)
+        renderer.hue = prefs.getFloat("hue", 0f)
+        renderer.vignette = prefs.getFloat("vignette", 0f)
+        renderer.skinSmoothing = prefs.getFloat("skinSmoothing", 0f)
+        renderer.denoise = prefs.getFloat("denoise", 50f)
         
         // Load initial LUT
         setLut(currentLutName)
@@ -923,11 +1167,26 @@ class CameraService : LifecycleService() {
     private fun onFrameAvailable() {
         val st = cameraSurfaceTexture ?: return
         val display = eglDisplay ?: return
+        val context = eglContext ?: return
 
         try {
-            // Update the texture with the latest camera frame
+            // ALWAYS make a valid EGL surface current BEFORE calling updateTexImage()!
+            val currentSurface = displayEglSurface ?: encoderEglSurface ?: pbufferSurface ?: return
+            if (!EGL14.eglMakeCurrent(display, currentSurface, currentSurface, context)) {
+                return
+            }
+
+            // ALWAYS drain the latest frame so the Camera HAL buffer queue never blocks!
             st.updateTexImage()
             st.getTransformMatrix(stMatrix)
+
+            if (cameraWidth <= 0 || cameraHeight <= 0) {
+                return
+            }
+
+            if (encoderEglSurface == null && displayEglSurface == null) {
+                return
+            }
 
             // Apply CameraX's required rotation plus a -90 degree offset to counteract 
             // the SurfaceTexture's automatic rotation to portrait, keeping the image landscape.
@@ -941,27 +1200,24 @@ class CameraService : LifecycleService() {
             android.opengl.Matrix.translateM(stMatrix, 0, -0.5f, -0.5f, 0f)
 
             // Apply the heavy GLSL pipeline and temporal stabilization ONCE per frame into an FBO
-            // We use a temporary context for the FBO since it doesn't need a window surface
             if (encoderEglSurface != null) {
-                EGL14.eglMakeCurrent(display, encoderEglSurface, encoderEglSurface, eglContext)
+                EGL14.eglMakeCurrent(display, encoderEglSurface, encoderEglSurface, context)
             } else if (displayEglSurface != null) {
-                EGL14.eglMakeCurrent(display, displayEglSurface, displayEglSurface, eglContext)
+                EGL14.eglMakeCurrent(display, displayEglSurface, displayEglSurface, context)
             }
             textureRenderer?.processToFBO(cameraOesTextureId, stMatrix, cameraWidth, cameraHeight)
 
             // Render to encoder surface (if available)
             encoderEglSurface?.let { surface ->
-                EGL14.eglMakeCurrent(display, surface, surface, eglContext)
+                EGL14.eglMakeCurrent(display, surface, surface, context)
                 textureRenderer?.drawFBO(0, 0, cameraWidth, cameraHeight)
                 EGLExt.eglPresentationTimeANDROID(display, surface, st.timestamp)
                 EGL14.eglSwapBuffers(display, surface)
             }
 
-
-
             // Render to display surface (if available)
             displayEglSurface?.let { surface ->
-                EGL14.eglMakeCurrent(display, surface, surface, eglContext)
+                EGL14.eglMakeCurrent(display, surface, surface, context)
                 
                 val camRatio = cameraWidth.toFloat() / cameraHeight.toFloat()
                 val viewRatio = displayWidth.toFloat() / displayHeight.toFloat()
@@ -1060,6 +1316,17 @@ class CameraService : LifecycleService() {
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(resolutionSelector)
             .setTargetRotation(deviceRotation)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                // To safely use HDR, we must query supported ranges first. 
+                // Forcing it can cause bindToLifecycle to throw IllegalArgumentException.
+                // previewBuilder.setDynamicRange(androidx.camera.core.DynamicRange.HLG_10_BIT)
+                Log.i(TAG, "HDR 10-bit dynamic range request disabled for compatibility")
+            } catch (e: Exception) {
+                Log.w(TAG, "Dynamic range HLG_10_BIT not supported or failed: ${e.message}")
+            }
+        }
             
         // Use Camera2Interop to set the target FPS range
         val ext = androidx.camera.camera2.interop.Camera2Interop.Extender(previewBuilder)

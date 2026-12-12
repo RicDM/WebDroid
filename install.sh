@@ -153,7 +153,7 @@ install_packages() {
             ;;
         arch)
             # No Arch, instalar GStreamer separadamente para evitar conflitos de partial upgrade
-            CORE_PKGS="v4l2loopback-dkms python-gobject libappindicator-gtk3 python-pillow python-pystray rust android-tools ffmpeg"
+            CORE_PKGS="v4l2loopback-dkms python-gobject libappindicator python-pillow python-pystray rust android-tools ffmpeg"
             GST_PKGS="gstreamer gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav"
 
             # Verifica linux-headers para o kernel em uso
@@ -253,12 +253,13 @@ fi
 print_step "4/6" "Compilando o receptor (Rust)..."
 
 cd "$APP_DIR"
-sudo -u "$REAL_USER" cargo build --release 2>&1 | tail -3
+sudo -u "$REAL_USER" bash -c "export PATH=\"\$HOME/.cargo/bin:\$PATH\"; cargo build --release" 2>&1 | tail -3
 print_ok "Receptor compilado com sucesso."
 
 # Copia o backend compilado para o binário do usuário
 mkdir -p "${USER_HOME}/.local/bin"
 killall webdroid-backend 2>/dev/null || true
+pkill -f tray_app.py 2>/dev/null || true
 cp target/release/desktop-receiver "${USER_HOME}/.local/bin/webdroid-backend"
 chown "$REAL_USER":"$REAL_USER" "${USER_HOME}/.local/bin/webdroid-backend"
 chmod +x "${USER_HOME}/.local/bin/webdroid-backend"
@@ -279,7 +280,10 @@ adb forward tcp:54321 tcp:54321 2>/dev/null || true
 adb forward tcp:54322 tcp:54322 2>/dev/null || true
 
 cd "$APP_DIR" || exit 1
-exec python3 tray_app.py
+if [ -d "venv" ]; then
+    source venv/bin/activate
+fi
+exec python3 tray_app.py "\$@"
 EOF
 
 chmod +x "$WRAPPER_SCRIPT"

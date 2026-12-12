@@ -1,6 +1,6 @@
 # WebDroid
 
-WebDroid é uma solução de código aberto que permite transformar seu celular Android em uma webcam de alta qualidade (e sem fio/cabo USB) no seu computador Linux. O diferencial do WebDroid é a sua leveza e a sua infraestrutura robusta, combinando o melhor do Android (CameraX, Codecs nativos em Hardware) e do Linux (GStreamer + Rust e v4l2loopback).
+WebDroid é uma solução de código aberto que permite transformar seu celular Android em uma webcam de alta qualidade (e sem fio/cabo USB) no seu computador Linux ou Windows. O diferencial do WebDroid é a sua leveza e a sua infraestrutura robusta, combinando o melhor do Android (CameraX, Codecs nativos em Hardware) com recepção nativa no Linux (GStreamer + Rust e v4l2loopback) e no Windows (Python + PyAV + pyvirtualcam).
 
 ## Funcionalidades
 
@@ -20,6 +20,17 @@ sudo ./install.sh
 ```
 
 O `install.sh` cuida de todas as dependências do sistema operativo, compila o código Rust e cria o atalho nos seus aplicativos.
+
+## Instalação Rápida (Windows)
+
+1. Certifique-se de ter **Python 3.11+** instalado e, para usar como webcam no Chrome/Meet/Zoom/Discord, tenha o **OBS Studio** (que inclui a *OBS Virtual Camera*) ou **UnityCapture** instalado.
+2. Abra o PowerShell na pasta do projeto e execute:
+
+```powershell
+.\install.ps1
+```
+
+3. Inicie pelo atalho **WebDroid** na Área de Trabalho / Menu Iniciar, ou execute `desktop-receiver\run_webdroid.bat`.
 
 ## Como Usar
 

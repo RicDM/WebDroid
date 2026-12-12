@@ -1,36 +1,52 @@
 use std::io::{self, BufRead};
 use tokio::net::TcpStream;
 use tokio::io::AsyncReadExt;
-use std::process::{Command, Child, Stdio};
+use std::process::{Command, Stdio};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, Duration};
 
 #[tokio::main]
 async fn main() {
-    println!("WebDroid Receiver (Headless) started");
+    let host = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1".to_string());
+    println!("WebDroid Receiver (Headless) started for host: {}", host);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
+    let host_target = host.clone();
     tokio::spawn(async move {
-        let addr = "127.0.0.1:54322";
+        let video_addr = format!("{}:54321", host_target);
+        let cmd_addr = format!("{}:54322", host_target);
 
         loop {
-            let mut socket = match TcpStream::connect("127.0.0.1:54321").await {
-                Ok(s) => s,
-                Err(_) => {
-                    sleep(Duration::from_millis(500)).await;
+            let (v_res, c_res) = tokio::select! {
+                res = async {
+                    let v = TcpStream::connect(&video_addr).await;
+                    let c = TcpStream::connect(&cmd_addr).await;
+                    (v, c)
+                } => res,
+                msg = rx.recv() => {
+                    if let Some(msg) = msg {
+                        if msg == "QUIT" {
+                            std::process::exit(0);
+                        }
+                    }
                     continue;
                 }
             };
 
-            let cmd_socket = match TcpStream::connect(&addr).await {
-                Ok(s) => s,
-                Err(_) => {
-                    sleep(Duration::from_millis(500)).await;
+            let (mut socket, cmd_socket) = match (v_res, c_res) {
+                (Ok(s1), Ok(s2)) => {
+                    let _ = s1.set_nodelay(true);
+                    let _ = s2.set_nodelay(true);
+                    (s1, s2)
+                },
+                _ => {
+                    sleep(Duration::from_millis(600)).await;
                     continue;
                 }
             };
             
-            println!("Connected to Android device on 54321 and 54322");
+            println!("STATUS:CONNECTED:{}", host_target);
+            println!("Connected to Android device ({}) on 54321 and 54322", host_target);
             let (cmd_reader, mut cmd_writer) = tokio::io::split(cmd_socket);
 
             // Spawns task to read replies from Android and print them to stdout for tray_app.py
@@ -89,6 +105,7 @@ async fn main() {
                                 }
                             }
                             _ => {
+                                println!("STATUS:DISCONNECTED:{}", host_target);
                                 println!("Video socket disconnected");
                                 break;
                             }

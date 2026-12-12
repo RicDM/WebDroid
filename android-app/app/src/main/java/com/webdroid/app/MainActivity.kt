@@ -40,28 +40,11 @@ class MainActivity : AppCompatActivity() {
             // Give the service our SurfaceView so it can render camera frames
             cameraService?.setSurfaceView(viewBinding.viewFinder)
 
-            // Setup Tap to Focus
-            viewBinding.viewFinder.setOnTouchListener { view, event ->
-                if (event.action == android.view.MotionEvent.ACTION_UP) {
-                    cameraService?.startFocusAndMetering(event.x, event.y, view.width, view.height)
-                    
-                    // Visual feedback (a simple flash/alpha animation)
-                    view.alpha = 0.5f
-                    view.animate().alpha(1f).setDuration(300).start()
-                }
-                true
-            }
-
             // Setup connection listener
             cameraService?.connectionListener = { connected ->
-                runOnUiThread {
-                    if (connected) {
-                        viewBinding.tvStatus.text = "Conectado!"
-                    } else {
-                        viewBinding.tvStatus.text = "Aguardando Conexão..."
-                    }
-                }
+                updateStatusUI(connected)
             }
+            updateStatusUI()
 
             // Listen for camera changes
             cameraService?.onCameraChanged = { cameraLabel, resolution ->
@@ -143,6 +126,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        instance = this
         viewBinding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(viewBinding.root)
 
@@ -206,12 +190,54 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
+        // Initial status update
+        updateStatusUI(false)
+
         // Check permissions, then start service
         if (allPermissionsGranted()) {
             startAndBindService()
         } else {
             requestPermissions()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateStatusUI()
+    }
+
+    fun updateStatusUI(connected: Boolean? = null) {
+        val isConn = connected ?: (cameraService?.isClientConnected == true || cameraService?.isStreaming == true)
+        if (isConn) {
+            runOnUiThread {
+                viewBinding.tvStatus.text = "Conectado!"
+            }
+            return
+        }
+
+        // Show cached IP or fallback immediately without blocking the UI thread
+        val fastIp = NetworkDiscovery.getCachedIp()
+        if (fastIp != null) {
+            viewBinding.tvStatus.text = "Aguardando Conexão...\n📶 Wi-Fi: $fastIp:54321 • 🔌 USB"
+        } else {
+            viewBinding.tvStatus.text = "Aguardando Conexão (USB / Wi-Fi)"
+        }
+
+        // Refresh IP in background thread
+        Thread {
+            try {
+                val wifiIp = NetworkDiscovery.getLocalWifiIpAddress(applicationContext)
+                runOnUiThread {
+                    if (cameraService?.isClientConnected != true && cameraService?.isStreaming != true) {
+                        if (wifiIp != null) {
+                            viewBinding.tvStatus.text = "Aguardando Conexão...\n📶 Wi-Fi: $wifiIp:54321 • 🔌 USB"
+                        } else {
+                            viewBinding.tvStatus.text = "Aguardando Conexão (USB / Wi-Fi)"
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }.start()
     }
 
     private fun showSettingsBottomSheet() {
@@ -300,13 +326,119 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             
+            // --- Controles de Imagem e Fotografia ---
+            val seekTemp = view.findViewById<android.widget.SeekBar>(R.id.seekTemp)
+            val seekTint = view.findViewById<android.widget.SeekBar>(R.id.seekTint)
+            val seekExp = view.findViewById<android.widget.SeekBar>(R.id.seekExp)
+            val seekHigh = view.findViewById<android.widget.SeekBar>(R.id.seekHigh)
+            val seekShad = view.findViewById<android.widget.SeekBar>(R.id.seekShad)
+            val seekSharp = view.findViewById<android.widget.SeekBar>(R.id.seekSharp)
+            val seekSat = view.findViewById<android.widget.SeekBar>(R.id.seekSat)
+            val seekVibrance = view.findViewById<android.widget.SeekBar>(R.id.seekVibrance)
+            val seekGamma = view.findViewById<android.widget.SeekBar>(R.id.seekGamma)
+            val seekBlack = view.findViewById<android.widget.SeekBar>(R.id.seekBlack)
+            val seekBright = view.findViewById<android.widget.SeekBar>(R.id.seekBright)
+            val seekContrast = view.findViewById<android.widget.SeekBar>(R.id.seekContrast)
+            val seekClarity = view.findViewById<android.widget.SeekBar>(R.id.seekClarity)
+            val seekHue = view.findViewById<android.widget.SeekBar>(R.id.seekHue)
+            val seekSmooth = view.findViewById<android.widget.SeekBar>(R.id.seekSmooth)
+            val seekDenoise = view.findViewById<android.widget.SeekBar>(R.id.seekDenoise)
+            val seekVignette = view.findViewById<android.widget.SeekBar>(R.id.seekVignette)
+            val btnPresetProf = view.findViewById<android.view.View>(R.id.btnPresetProf)
+            val btnPresetCine = view.findViewById<android.view.View>(R.id.btnPresetCine)
+
+            val colorSeekBars = listOfNotNull(
+                seekHigh, seekShad, seekSat, seekVibrance,
+                seekGamma, seekBlack, seekBright, seekContrast,
+                seekClarity, seekHue, seekSmooth, seekVignette
+            )
+            val presetButtons = listOfNotNull(btnPresetProf, btnPresetCine)
+
+            // --- Cinema LOG Profile ---
+            val tgLogProfile = view.findViewById<MaterialButtonToggleGroup>(R.id.tgLogProfile)
+            val layoutLogIntensity = view.findViewById<android.widget.LinearLayout>(R.id.layoutLogIntensity)
+            val seekLogIntensity = view.findViewById<android.widget.SeekBar>(R.id.seekLogIntensity)
+            val tvLogIntensityVal = view.findViewById<android.widget.TextView>(R.id.tvLogIntensityVal)
+            val tvLogNotice = view.findViewById<android.widget.TextView>(R.id.tvLogNotice)
+
+            fun updateLogControlsState(isLog: Boolean) {
+                tvLogNotice?.visibility = if (isLog) View.VISIBLE else View.GONE
+                layoutLogIntensity.visibility = if (isLog) View.VISIBLE else View.GONE
+                val alphaVal = if (isLog) 0.35f else 1.0f
+                val enabledVal = !isLog
+                for (sb in colorSeekBars) {
+                    sb.isEnabled = enabledVal
+                    sb.alpha = alphaVal
+                }
+                for (btn in presetButtons) {
+                    btn.isEnabled = enabledVal
+                    btn.alpha = alphaVal
+                }
+            }
+
+            val currentProfile = service.getLogProfile()
+            when (currentProfile) {
+                1 -> tgLogProfile.check(R.id.btnLogSamsung)
+                2 -> tgLogProfile.check(R.id.btnLogApple)
+                3 -> tgLogProfile.check(R.id.btnLogXiaomi)
+                4 -> tgLogProfile.check(R.id.btnLogSony)
+                else -> tgLogProfile.check(R.id.btnLogOff)
+            }
+            updateLogControlsState(currentProfile > 0)
+
+            val curInt = service.getLogIntensity().toInt()
+            seekLogIntensity.progress = curInt
+            tvLogIntensityVal.text = "Intensidade LOG: $curInt%"
+
+            tgLogProfile.addOnButtonCheckedListener { _, checkedId, isChecked ->
+                if (isChecked) {
+                    val newProf = when (checkedId) {
+                        R.id.btnLogSamsung -> 1
+                        R.id.btnLogApple -> 2
+                        R.id.btnLogXiaomi -> 3
+                        R.id.btnLogSony -> 4
+                        else -> 0
+                    }
+                    service.setLogProfile(newProf)
+                    updateLogControlsState(newProf > 0)
+                }
+            }
+
+            seekLogIntensity.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    tvLogIntensityVal.text = "Intensidade LOG: $progress%"
+                    service.setLogIntensity(progress.toFloat())
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
             // --- Color Filter (LUT) ---
+            val layoutLutIntensity = view.findViewById<android.widget.LinearLayout>(R.id.layoutLutIntensity)
+            val seekLutIntensity = view.findViewById<android.widget.SeekBar>(R.id.seekLutIntensity)
+            val tvLutIntensityVal = view.findViewById<android.widget.TextView>(R.id.tvLutIntensityVal)
+
+            val curLutInt = service.getLutIntensity().toInt()
+            seekLutIntensity.progress = curLutInt
+            tvLutIntensityVal.text = "Intensidade do LUT: $curLutInt%"
+            layoutLutIntensity.visibility = if (service.getCurrentLutName() != "Nenhum") View.VISIBLE else View.GONE
+
+            seekLutIntensity.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    tvLutIntensityVal.text = "Intensidade do LUT: $progress%"
+                    service.setLutIntensity(progress.toFloat())
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
             val lutOptions = service.getAvailableLuts()
             val lutAdapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, lutOptions)
             spinnerLut.setAdapter(lutAdapter)
             spinnerLut.setText(service.getCurrentLutName(), false)
             spinnerLut.setOnItemClickListener { _, _, position, _ ->
                 service.setLut(lutOptions[position])
+                layoutLutIntensity.visibility = if (lutOptions[position] != "Nenhum") View.VISIBLE else View.GONE
             }
             
             spinnerLut.setOnLongClickListener {
@@ -334,14 +466,6 @@ class MainActivity : AppCompatActivity() {
             btnImportCube.setOnClickListener {
                 cubePickerLauncher.launch(arrayOf("*/*"))
             }
-            
-            val seekTemp = view.findViewById<android.widget.SeekBar>(R.id.seekTemp)
-            val seekTint = view.findViewById<android.widget.SeekBar>(R.id.seekTint)
-            val seekExp = view.findViewById<android.widget.SeekBar>(R.id.seekExp)
-            val seekHigh = view.findViewById<android.widget.SeekBar>(R.id.seekHigh)
-            val seekShad = view.findViewById<android.widget.SeekBar>(R.id.seekShad)
-            val seekSharp = view.findViewById<android.widget.SeekBar>(R.id.seekSharp)
-            val seekSat = view.findViewById<android.widget.SeekBar>(R.id.seekSat)
 
             fun updateSeekBars() {
                 service.textureRenderer?.let {
@@ -352,6 +476,16 @@ class MainActivity : AppCompatActivity() {
                     seekShad.progress = (it.shadows + 100f).toInt()
                     seekSharp.progress = (it.sharpness + 100f).toInt()
                     seekSat.progress = (it.saturation + 100f).toInt()
+                    seekVibrance?.progress = (it.vibrance + 100f).toInt()
+                    seekGamma.progress = ((it.gamma - 0.5f) * 100f).toInt()
+                    seekBlack.progress = (it.blackLevel + 50f).toInt()
+                    seekBright?.progress = (it.brightness + 100f).toInt()
+                    seekContrast?.progress = (it.contrast + 100f).toInt()
+                    seekClarity?.progress = (it.clarity + 100f).toInt()
+                    seekHue?.progress = (it.hue + 180f).toInt()
+                    seekSmooth?.progress = it.skinSmoothing.toInt()
+                    seekDenoise?.progress = it.denoise.toInt()
+                    seekVignette?.progress = it.vignette.toInt()
                 }
             }
 
@@ -462,6 +596,116 @@ class MainActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
             })
 
+            val tvVibranceVal = view.findViewById<android.widget.TextView>(R.id.tvVibranceVal)
+            seekVibrance?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val vib = progress - 100f
+                    tvVibranceVal?.text = "Vibração: ${vib.toInt()}%"
+                    service.textureRenderer?.vibrance = vib
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvGammaVal = view.findViewById<android.widget.TextView>(R.id.tvGammaVal)
+            seekGamma.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val gamma = 0.5f + (progress / 100f)
+                    tvGammaVal.text = "Gamma: ${String.format("%.1f", gamma)}"
+                    service.textureRenderer?.gamma = gamma
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvBlackVal = view.findViewById<android.widget.TextView>(R.id.tvBlackVal)
+            seekBlack.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val black = progress - 50f
+                    tvBlackVal.text = "Nível de Preto: ${black.toInt()}"
+                    service.textureRenderer?.blackLevel = black
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvBrightVal = view.findViewById<android.widget.TextView>(R.id.tvBrightVal)
+            seekBright?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val bright = progress - 100f
+                    tvBrightVal?.text = "Brilho: ${bright.toInt()}"
+                    service.textureRenderer?.brightness = bright
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvContrastVal = view.findViewById<android.widget.TextView>(R.id.tvContrastVal)
+            seekContrast?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val contrast = progress - 100f
+                    tvContrastVal?.text = "Contraste: ${contrast.toInt()}"
+                    service.textureRenderer?.contrast = contrast
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvClarityVal = view.findViewById<android.widget.TextView>(R.id.tvClarityVal)
+            seekClarity?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val clarity = progress - 100f
+                    tvClarityVal?.text = "Claridade: ${clarity.toInt()}"
+                    service.textureRenderer?.clarity = clarity
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvHueVal = view.findViewById<android.widget.TextView>(R.id.tvHueVal)
+            seekHue?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val hue = progress - 180f
+                    tvHueVal?.text = "Matiz (Hue): ${hue.toInt()}°"
+                    service.textureRenderer?.hue = hue
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvSmoothVal = view.findViewById<android.widget.TextView>(R.id.tvSmoothVal)
+            seekSmooth?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val smooth = progress.toFloat()
+                    tvSmoothVal?.text = "Suavização de Pele: ${smooth.toInt()}%"
+                    service.textureRenderer?.skinSmoothing = smooth
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvDenoiseVal = view.findViewById<android.widget.TextView>(R.id.tvDenoiseVal)
+            seekDenoise?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val denoise = progress.toFloat()
+                    tvDenoiseVal?.text = "Redução de Ruído: ${denoise.toInt()}%"
+                    service.textureRenderer?.denoise = denoise
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
+            val tvVignetteVal = view.findViewById<android.widget.TextView>(R.id.tvVignetteVal)
+            seekVignette?.setOnSeekBarChangeListener(object: android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val vignette = progress.toFloat()
+                    tvVignetteVal?.text = "Vinheta: ${vignette.toInt()}%"
+                    service.textureRenderer?.vignette = vignette
+                }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) { service.saveSettings() }
+            })
+
             // Set Initial Values based on current renderer state
             updateSeekBars()
             
@@ -564,6 +808,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (instance == this) {
+            instance = null
+        }
         if (isBound) {
             unbindService(serviceConnection)
             isBound = false
@@ -574,6 +821,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "WebDroid"
+        var instance: MainActivity? = null
+            private set
         private val REQUIRED_PERMISSIONS = mutableListOf(
             Manifest.permission.CAMERA,
             Manifest.permission.INTERNET

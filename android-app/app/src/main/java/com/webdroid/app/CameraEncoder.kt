@@ -55,8 +55,10 @@ class CameraEncoder {
                 while (true) {
                     try {
                         val cmdClient = commandSocket?.accept() ?: break
+                        cmdClient.tcpNoDelay = true
+                        cmdClient.keepAlive = true
                         commandClientSocket = cmdClient
-                        Log.i(TAG, "Command client connected")
+                        Log.i(TAG, "Command client connected from: ${cmdClient.inetAddress}")
                         val reader = BufferedReader(InputStreamReader(cmdClient.getInputStream()))
                         while (true) {
                             val line = reader.readLine() ?: break
@@ -70,6 +72,9 @@ class CameraEncoder {
 
             while (true) {
                 val socket = serverSocket?.accept() ?: break
+                socket.tcpNoDelay = true
+                socket.keepAlive = true
+                socket.sendBufferSize = 512 * 1024
                 Log.i(TAG, "Desktop client connected from: ${socket.inetAddress}")
                 clientSocket = socket
                 outputStream = socket.getOutputStream()
@@ -165,6 +170,21 @@ class CameraEncoder {
 
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height)
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                val is10BitSupported = capabilities.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 }
+                if (is10BitSupported) {
+                    try {
+                        format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
+                        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+                        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "HDR 10-bit configuration for encoder skipped", e)
+                    }
+                } else {
+                    Log.w(TAG, "HEVCProfileMain10 not supported by this codec, falling back to SDR")
+                }
+            }
             format.setInteger(MediaFormat.KEY_BIT_RATE, finalBitrate) 
             format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, currentFps)
