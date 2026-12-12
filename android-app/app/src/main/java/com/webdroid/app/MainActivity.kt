@@ -13,16 +13,22 @@ import android.util.Log
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.AutoCompleteTextView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.webdroid.app.databinding.ActivityMainBinding
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
@@ -152,6 +158,8 @@ class MainActivity : AppCompatActivity() {
             startService(intent)
             finish()
         }
+
+        checkUpdatesSilently()
 
         // Pinch to zoom and tap to focus
         val scaleGestureDetector = android.view.ScaleGestureDetector(this,
@@ -775,9 +783,146 @@ class MainActivity : AppCompatActivity() {
             }, 500)
         }
 
+        // --- GitHub Updates ---
+        val tvAppVersion = view.findViewById<TextView>(R.id.tvAppVersion)
+        val btnCheckUpdate = view.findViewById<MaterialButton>(R.id.btnCheckUpdate)
+        val tvUpdateStatus = view.findViewById<TextView>(R.id.tvUpdateStatus)
+        tvAppVersion.text = "Versão atual: ${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})"
+
+        btnCheckUpdate.setOnClickListener {
+            checkUpdatesFromSettings(btnCheckUpdate, tvUpdateStatus)
+        }
+
         dialog.setOnDismissListener { activeDialog = null }
         activeDialog = dialog
         dialog.show()
+    }
+
+    private fun checkUpdatesSilently() {
+        lifecycleScope.launch {
+            val result = GitHubUpdater.checkForUpdate()
+            if (result is GitHubUpdater.CheckResult.UpdateAvailable && !isFinishing && !isDestroyed) {
+                showUpdateAvailableDialog(result.release)
+            }
+        }
+    }
+
+    private fun checkUpdatesFromSettings(
+        btnCheckUpdate: MaterialButton,
+        tvUpdateStatus: TextView
+    ) {
+        btnCheckUpdate.isEnabled = false
+        btnCheckUpdate.text = "Verificando..."
+        tvUpdateStatus.visibility = View.VISIBLE
+        tvUpdateStatus.text = "Consultando GitHub Releases..."
+
+        lifecycleScope.launch {
+            when (val result = GitHubUpdater.checkForUpdate()) {
+                is GitHubUpdater.CheckResult.UpdateAvailable -> {
+                    tvUpdateStatus.text = "Nova versão disponível: ${result.release.releaseName}"
+                    showUpdateAvailableDialog(result.release)
+                }
+                is GitHubUpdater.CheckResult.UpToDate -> {
+                    tvUpdateStatus.text = "Você já está na versão mais recente (Build #${result.currentBuild})."
+                }
+                is GitHubUpdater.CheckResult.Error -> {
+                    tvUpdateStatus.text = result.message
+                }
+            }
+            btnCheckUpdate.isEnabled = true
+            btnCheckUpdate.text = "Verificar Atualizações"
+        }
+    }
+
+    private fun showUpdateAvailableDialog(release: GitHubUpdater.ReleaseInfo) {
+        val sizeMb = if (release.apkSizeBytes > 0) {
+            String.format("%.1f MB", release.apkSizeBytes / (1024.0 * 1024.0))
+        } else {
+            "tamanho desconhecido"
+        }
+        val notes = if (release.releaseNotes.isNotBlank()) {
+            "\n\nNotas:\n${release.releaseNotes}"
+        } else {
+            ""
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Atualização disponível")
+            .setMessage("Nova build encontrada no GitHub: ${release.releaseName} ($sizeMb).$notes\n\nDeseja baixar e instalar agora?")
+            .setPositiveButton("Atualizar") { _, _ ->
+                startUpdateDownload(release)
+            }
+            .setNegativeButton("Depois", null)
+            .show()
+    }
+
+    private fun startUpdateDownload(release: GitHubUpdater.ReleaseInfo) {
+        if (!GitHubUpdater.canInstallPackages(this)) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Permissão necessária")
+                .setMessage("Para atualizar o WebDroid diretamente, permita a instalação de apps desconhecidos para o WebDroid nas configurações do Android.")
+                .setPositiveButton("Abrir Configurações") { _, _ ->
+                    startActivity(GitHubUpdater.createInstallPermissionIntent(this))
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
+            return
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val statusText = TextView(this).apply {
+            text = "Baixando ${release.releaseName}..."
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            max = 100
+        }
+        container.addView(statusText)
+        container.addView(progressBar)
+
+        val progressDialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Baixando atualização")
+            .setView(container)
+            .setCancelable(false)
+            .show()
+
+        lifecycleScope.launch {
+            val result = GitHubUpdater.downloadApk(this@MainActivity, release) { percent ->
+                if (percent >= 0) {
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = percent
+                    statusText.text = "Baixando ${release.releaseName}... $percent%"
+                } else {
+                    progressBar.isIndeterminate = true
+                    statusText.text = "Baixando ${release.releaseName}..."
+                }
+            }
+
+            if (!isFinishing && !isDestroyed) {
+                progressDialog.dismiss()
+                result.onSuccess { apkFile ->
+                    try {
+                        GitHubUpdater.installApk(this@MainActivity, apkFile)
+                    } catch (e: Exception) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Erro ao abrir instalador: ${e.localizedMessage}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.onFailure { error ->
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Erro no download: ${error.localizedMessage}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
     }
 
     private fun updateBlurModeUI(service: CameraService, switchBokeh: SwitchMaterial, tvBlurMode: TextView) {

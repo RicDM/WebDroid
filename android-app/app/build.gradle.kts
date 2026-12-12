@@ -11,8 +11,10 @@ android {
         applicationId = "com.webdroid.app"
         minSdk = 26 // HEVC hardware encoding and advanced Camera2/CameraX features
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        val githubRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        versionCode = githubRunNumber ?: 1
+        versionName = if (githubRunNumber != null) "1.0.$githubRunNumber" else "1.0"
+        buildConfigField("String", "GITHUB_REPO", "\"RicDM/WebDroid\"")
     }
 
     buildTypes {
@@ -31,6 +33,7 @@ android {
     }
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 }
 
