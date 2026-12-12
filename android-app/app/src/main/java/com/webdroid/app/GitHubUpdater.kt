@@ -37,12 +37,19 @@ object GitHubUpdater {
 
     /**
      * Queries the GitHub Releases API for the latest release and compares its build
-     * number against [BuildConfig.VERSION_CODE].
+     * number against [BuildConfig.VERSION_CODE]. Falls back to the GitHub web
+     * redirect endpoint if the API is rate-limited (HTTP 403).
      */
     suspend fun checkForUpdate(): CheckResult = withContext(Dispatchers.IO) {
+        val apiResult = checkViaApi()
+        if (apiResult != null) return@withContext apiResult
+        checkViaWebRedirect()
+    }
+
+    private fun checkViaApi(): CheckResult? {
         val apiUrl = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
         var connection: HttpURLConnection? = null
-        try {
+        return try {
             connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
@@ -52,11 +59,15 @@ object GitHubUpdater {
             }
 
             val code = connection.responseCode
+            if (code == HttpURLConnection.HTTP_FORBIDDEN || code == 429) {
+                // Unauthenticated API rate limit hit; fall back to web redirect.
+                return null
+            }
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                return@withContext CheckResult.Error("Nenhuma release encontrada no GitHub ainda.")
+                return CheckResult.Error("Nenhuma release encontrada no GitHub ainda.")
             }
             if (code !in 200..299) {
-                return@withContext CheckResult.Error("Erro ao consultar GitHub (HTTP $code).")
+                return null
             }
 
             val body = connection.inputStream.bufferedReader().use { it.readText() }
@@ -64,7 +75,7 @@ object GitHubUpdater {
 
             val tagName = json.optString("tag_name", "")
             val buildNumber = parseBuildNumber(tagName)
-                ?: return@withContext CheckResult.Error("Tag de release inválida: $tagName")
+                ?: return CheckResult.Error("Tag de release inválida: $tagName")
 
             val assets = json.optJSONArray("assets")
             var apkUrl: String? = null
@@ -82,7 +93,7 @@ object GitHubUpdater {
             }
 
             if (apkUrl.isNullOrBlank()) {
-                return@withContext CheckResult.Error("Nenhum arquivo APK encontrado na release $tagName.")
+                return CheckResult.Error("Nenhum arquivo APK encontrado na release $tagName.")
             }
 
             val currentBuild = BuildConfig.VERSION_CODE
@@ -94,6 +105,56 @@ object GitHubUpdater {
                     releaseNotes = json.optString("body", "").trim(),
                     apkDownloadUrl = apkUrl,
                     apkSizeBytes = apkSize
+                )
+                CheckResult.UpdateAvailable(release)
+            } else {
+                CheckResult.UpToDate(currentBuild = currentBuild, latestBuild = buildNumber)
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun checkViaWebRedirect(): CheckResult {
+        val latestUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(latestUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = false
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                setRequestProperty("User-Agent", "WebDroid-Android/${BuildConfig.VERSION_NAME}")
+            }
+
+            val code = connection.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) {
+                return CheckResult.Error("Nenhuma release encontrada no GitHub ainda.")
+            }
+
+            val location = connection.getHeaderField("Location")
+                ?: if (code in 200..299) connection.url.toString() else null
+
+            if (location.isNullOrBlank() || !location.contains("/releases/tag/")) {
+                return CheckResult.Error("Erro ao consultar GitHub (HTTP $code).")
+            }
+
+            val tagName = location.substringAfterLast("/releases/tag/").substringBefore("?").substringBefore("#")
+            val buildNumber = parseBuildNumber(tagName)
+                ?: return CheckResult.Error("Tag de release inválida: $tagName")
+
+            val currentBuild = BuildConfig.VERSION_CODE
+            if (buildNumber > currentBuild) {
+                val apkUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/download/$tagName/app-release.apk"
+                val release = ReleaseInfo(
+                    tagName = tagName,
+                    buildNumber = buildNumber,
+                    releaseName = "WebDroid Build #$buildNumber",
+                    releaseNotes = "",
+                    apkDownloadUrl = apkUrl,
+                    apkSizeBytes = 0L
                 )
                 CheckResult.UpdateAvailable(release)
             } else {
