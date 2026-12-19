@@ -230,6 +230,7 @@ class CameraEncoder {
     private suspend fun drainEncoder() = withContext(Dispatchers.IO) {
         val codec = mediaCodec ?: return@withContext
         val bufferInfo = MediaCodec.BufferInfo()
+        var reusableBuffer = ByteArray(256 * 1024)
         var frameCount = 0
 
         while (isStreaming) {
@@ -240,14 +241,16 @@ class CameraEncoder {
                     if (buffer != null && bufferInfo.size > 0) {
                         buffer.position(bufferInfo.offset)
                         buffer.limit(bufferInfo.offset + bufferInfo.size)
-                        val data = ByteArray(bufferInfo.size)
-                        buffer.get(data)
+                        if (bufferInfo.size > reusableBuffer.size) {
+                            reusableBuffer = ByteArray(bufferInfo.size)
+                        }
+                        buffer.get(reusableBuffer, 0, bufferInfo.size)
 
-                        outputStream?.write(data)
+                        outputStream?.write(reusableBuffer, 0, bufferInfo.size)
                         outputStream?.flush()
 
                         frameCount++
-                        if (frameCount == 1) Log.i(TAG, "First encoded frame sent! size=${data.size}")
+                        if (frameCount == 1) Log.i(TAG, "First encoded frame sent! size=${bufferInfo.size}")
                         if (frameCount % 300 == 0) Log.d(TAG, "Sent $frameCount frames")
                     }
                     codec.releaseOutputBuffer(index, false)

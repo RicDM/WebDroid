@@ -54,6 +54,13 @@ class TextureRenderer {
     private var copyTexCoordHandle = 0
     private var copyTextureHandle = 0
 
+    // Direct OES Passthrough Program (Zero-FBO fast path)
+    private var directProgram = 0
+    private var directPositionHandle = 0
+    private var directTexCoordHandle = 0
+    private var directStMatrixHandle = 0
+    private var directTextureHandle = 0
+
     private val vertexBuffer: FloatBuffer
     private val texCoordBuffer: FloatBuffer
     private val flippedTexCoordBuffer: FloatBuffer // For FBO to screen
@@ -70,32 +77,32 @@ class TextureRenderer {
     private var fboHeight = -1
     private var isTemporalReady = false
 
-    // State
-    var temperature = 5000f
-    var tint = 0f
-    var exposure = 0f
-    var highlights = 0f
-    var shadows = 0f
-    var sharpness = 0f
-    var saturation = 0f
-    var gamma = 1.0f
-    var blackLevel = 0f
-    var contrast = 0f
-    var brightness = 0f
-    var clarity = 0f
-    var hue = 0f
-    var vignette = 0f
-    var skinSmoothing = 0f
-    var denoise = 50f
-    var vibrance = 0f
-    var logProfile = 0 // 0 = Rec.709 (Padrão), 1 = Samsung Galaxy Log, 2 = Apple Log, 3 = Xiaomi MasterCinema, 4 = Sony S-Log3
-    var logIntensity = 100f // 0f .. 100f
-    var lutIntensity = 100f // 0f .. 100f
+    // State (written from TCP command thread, read on GL thread)
+    @Volatile var temperature = 5000f
+    @Volatile var tint = 0f
+    @Volatile var exposure = 0f
+    @Volatile var highlights = 0f
+    @Volatile var shadows = 0f
+    @Volatile var sharpness = 0f
+    @Volatile var saturation = 0f
+    @Volatile var gamma = 1.0f
+    @Volatile var blackLevel = 0f
+    @Volatile var contrast = 0f
+    @Volatile var brightness = 0f
+    @Volatile var clarity = 0f
+    @Volatile var hue = 0f
+    @Volatile var vignette = 0f
+    @Volatile var skinSmoothing = 0f
+    @Volatile var denoise = 0f
+    @Volatile var vibrance = 0f
+    @Volatile var logProfile = 0 // 0 = Rec.709 (Padrão), 1 = Samsung Galaxy Log, 2 = Apple Log, 3 = Xiaomi MasterCinema, 4 = Sony S-Log3
+    @Volatile var logIntensity = 100f // 0f .. 100f
+    @Volatile var lutIntensity = 100f // 0f .. 100f
 
     val mixHue = FloatArray(8)
     val mixSat = FloatArray(8)
     val mixLum = FloatArray(8)
-    var hasColorMix = false
+    @Volatile var hasColorMix = false
 
     fun setColorMixHue(index: Int, value: Float) {
         if (index in 0..7) {
@@ -181,6 +188,16 @@ class TextureRenderer {
             precision mediump float;
             varying vec2 vTexCoord;
             uniform sampler2D uTexture;
+            void main() {
+                gl_FragColor = texture2D(uTexture, vTexCoord);
+            }
+        """
+
+        private const val DIRECT_OES_FRAGMENT_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            varying vec2 vTexCoord;
+            uniform samplerExternalOES uTexture;
             void main() {
                 gl_FragColor = texture2D(uTexture, vTexCoord);
             }
@@ -557,6 +574,14 @@ class TextureRenderer {
         copyPositionHandle = GLES20.glGetAttribLocation(copyProgram, "aPosition")
         copyTexCoordHandle = GLES20.glGetAttribLocation(copyProgram, "aTexCoord")
         copyTextureHandle = GLES20.glGetUniformLocation(copyProgram, "uTexture")
+
+        directProgram = createProgram(VERTEX_SHADER, DIRECT_OES_FRAGMENT_SHADER)
+        if (directProgram != 0) {
+            directPositionHandle = GLES20.glGetAttribLocation(directProgram, "aPosition")
+            directTexCoordHandle = GLES20.glGetAttribLocation(directProgram, "aTexCoord")
+            directStMatrixHandle = GLES20.glGetUniformLocation(directProgram, "uSTMatrix")
+            directTextureHandle = GLES20.glGetUniformLocation(directProgram, "uTexture")
+        }
         
         Log.i(TAG, "TextureRenderer initialized")
     }
@@ -731,10 +756,70 @@ class TextureRenderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
+    /**
+     * Returns true if any color grading, LUT, LOG curve, sharpness, or denoise
+     * effect is active and requires the FBO shader pass.
+     */
+    fun hasActiveEffects(): Boolean {
+        return currentLutTextureId != -1 && lutIntensity > 0.001f ||
+            (logProfile > 0 && logIntensity > 0.001f) ||
+            temperature != 5000f ||
+            tint != 0f ||
+            exposure != 0f ||
+            highlights != 0f ||
+            shadows != 0f ||
+            sharpness != 0f ||
+            saturation != 0f ||
+            gamma != 1.0f ||
+            blackLevel != 0f ||
+            contrast != 0f ||
+            brightness != 0f ||
+            clarity != 0f ||
+            hue != 0f ||
+            vignette != 0f ||
+            skinSmoothing > 0f ||
+            denoise > 0f ||
+            vibrance != 0f ||
+            hasColorMix
+    }
+
+    /**
+     * Lightweight passthrough that renders the camera OES texture directly to the
+     * target EGL surface without allocating or reading an intermediate FBO.
+     */
+    fun drawDirectOES(textureId: Int, stMatrix: FloatArray, x: Int, y: Int, width: Int, height: Int) {
+        if (directProgram == 0) return
+
+        GLES20.glViewport(x, y, width, height)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        GLES20.glUseProgram(directProgram)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glUniform1i(directTextureHandle, 0)
+
+        GLES20.glEnableVertexAttribArray(directPositionHandle)
+        GLES20.glVertexAttribPointer(directPositionHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
+        GLES20.glEnableVertexAttribArray(directTexCoordHandle)
+        GLES20.glVertexAttribPointer(directTexCoordHandle, 2, GLES20.GL_FLOAT, false, 0, texCoordBuffer)
+        GLES20.glUniformMatrix4fv(directStMatrixHandle, 1, false, stMatrix, 0)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisableVertexAttribArray(directPositionHandle)
+        GLES20.glDisableVertexAttribArray(directTexCoordHandle)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
+    }
+
     fun release() {
         if (program != 0) {
             GLES20.glDeleteProgram(program)
             GLES20.glDeleteProgram(copyProgram)
+            if (directProgram != 0) {
+                GLES20.glDeleteProgram(directProgram)
+                directProgram = 0
+            }
             program = 0
         }
         if (currentLutTextureId != -1) {

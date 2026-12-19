@@ -107,7 +107,10 @@ object NetworkDiscovery {
         return cachedIp
     }
 
-    suspend fun startDiscoveryResponder(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun startDiscoveryResponder(
+        context: Context,
+        isConnected: () -> Boolean = { false }
+    ) = withContext(Dispatchers.IO) {
         var socket: DatagramSocket? = null
         try {
             acquireMulticastLock(context)
@@ -119,19 +122,21 @@ object NetworkDiscovery {
             val buffer = ByteArray(1024)
             Log.i(TAG, "UDP Discovery responder started on port $DISCOVERY_PORT")
 
-            // Periodic beacon so desktop discovers phone proactively
+            // Periodic beacon so desktop discovers phone proactively while idle
             val beaconJob = launch {
                 while (isActive) {
-                    try {
-                        val ip = getLocalWifiIpAddress(context)
-                        if (ip != null) {
-                            val model = Build.MODEL.replace(":", "_").replace(" ", "_")
-                            val beaconMsg = "WEBDROID_BEACON:$ip:$model:54321:54322\n".toByteArray()
-                            val broadcastAddr = InetAddress.getByName("255.255.255.255")
-                            val beaconPacket = DatagramPacket(beaconMsg, beaconMsg.size, broadcastAddr, DISCOVERY_PORT)
-                            socket?.send(beaconPacket)
-                        }
-                    } catch (_: Exception) {}
+                    if (!isConnected()) {
+                        try {
+                            val ip = getLocalWifiIpAddress(context)
+                            if (ip != null) {
+                                val model = Build.MODEL.replace(":", "_").replace(" ", "_")
+                                val beaconMsg = "WEBDROID_BEACON:$ip:$model:54321:54322\n".toByteArray()
+                                val broadcastAddr = InetAddress.getByName("255.255.255.255")
+                                val beaconPacket = DatagramPacket(beaconMsg, beaconMsg.size, broadcastAddr, DISCOVERY_PORT)
+                                socket?.send(beaconPacket)
+                            }
+                        } catch (_: Exception) {}
+                    }
                     delay(2500)
                 }
             }

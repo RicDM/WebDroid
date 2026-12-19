@@ -378,12 +378,26 @@ class SettingsWindow(ctk.CTkToplevel):
         for label, cmd in [
             ("30 FPS", "CMD:SET_FPS:30"),
             ("60 FPS", "CMD:SET_FPS:60"),
+            ("Bit. Min", "CMD:SET_BITRATE:0"),
             ("Bit. Med", "CMD:SET_BITRATE:1"),
             ("Bit. High", "CMD:SET_BITRATE:2"),
         ]:
             ctk.CTkButton(
-                fps_row, text=label, width=64, command=lambda c=cmd: self.app.send_cmd(c)
+                fps_row, text=label, width=54, command=lambda c=cmd: self.app.send_cmd(c)
             ).pack(side="left", expand=True, padx=2)
+
+        orient_row = ctk.CTkFrame(self.scroll, fg_color="transparent")
+        orient_row.pack(fill="x", padx=4, pady=3)
+        ctk.CTkButton(
+            orient_row,
+            text="🔄 Rotacionar 90°",
+            command=lambda: self.app.send_cmd("CMD:ROTATE_VIDEO"),
+        ).pack(side="left", expand=True, fill="x", padx=2)
+        ctk.CTkButton(
+            orient_row,
+            text="🪞 Espelhar (Flip)",
+            command=lambda: self.app.send_cmd("CMD:FLIP_VIDEO"),
+        ).pack(side="left", expand=True, fill="x", padx=2)
 
         ctk.CTkButton(
             self.scroll,
@@ -565,7 +579,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._create_slider(self.scroll, "Nitidez", -100, 100, 0, 1, 0, "CMD:SET_SHARPNESS")
         self._create_slider(self.scroll, "Claridade", -100, 100, 0, 1, 0, "CMD:SET_CLARITY")
         self._create_slider(self.scroll, "Suav. Pele", 0, 100, 0, 1, 0, "CMD:SET_SMOOTHING")
-        self._create_slider(self.scroll, "Red. Ruído", 0, 100, 50, 1, 0, "CMD:SET_DENOISE")
+        self._create_slider(self.scroll, "Red. Ruído", 0, 100, 0, 1, 0, "CMD:SET_DENOISE")
 
         # --- 8. ÓPTICA ---
         self._add_section_header("🔍 Óptica & Estilo")

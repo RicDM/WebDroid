@@ -95,7 +95,6 @@ class CameraService : LifecycleService() {
     private var eglConfig: EGLConfig? = null
     private var pbufferSurface: EGLSurface? = null
     private var encoderEglSurface: EGLSurface? = null
-    private var displayEglSurface: EGLSurface? = null
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private var cameraSurface: Surface? = null
     private var cameraOesTextureId = 0
@@ -107,9 +106,6 @@ class CameraService : LifecycleService() {
     @Volatile private var deviceRotation = android.view.Surface.ROTATION_90
     private var orientationEventListener: android.view.OrientationEventListener? = null
 
-    private var displaySurface: Surface? = null
-    @Volatile private var displayWidth = 1
-    @Volatile private var displayHeight = 1
     @Volatile private var cameraWidth = 1920
     @Volatile private var cameraHeight = 1080
 
@@ -173,6 +169,12 @@ class CameraService : LifecycleService() {
                         }
                         "TOGGLE_BOKEH" -> {
                             setBokehEnabled(!isBokehEnabled())
+                        }
+                        "ROTATE_VIDEO" -> {
+                            Handler(Looper.getMainLooper()).post { rotateVideo() }
+                        }
+                        "FLIP_VIDEO" -> {
+                            Handler(Looper.getMainLooper()).post { flipVideo() }
                         }
                         "SET_LUT" -> {
                             if (parts.size == 3) {
@@ -330,7 +332,7 @@ class CameraService : LifecycleService() {
                 Log.e(TAG, "Failed standard startForeground: ${e2.message}")
             }
         }
-        acquireWakeLock()
+        // WakeLock will be acquired only while a PC client is connected
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -342,9 +344,14 @@ class CameraService : LifecycleService() {
 
         cameraEncoder.onClientConnected = {
             isClientConnected = true
-            Handler(Looper.getMainLooper()).post { connectionListener?.invoke(true) }
+            acquireWakeLock()
+            Handler(Looper.getMainLooper()).post {
+                connectionListener?.invoke(true)
+                if (cameraProvider != null && cameraSurface != null) {
+                    bindCameraUseCases()
+                }
+            }
             glHandler?.post {
-
                 if (cameraWidth > 0 && cameraHeight > 0) {
                     cameraEncoder.setFps(targetFps)
                     val encoderSurface = cameraEncoder.initEncoder(cameraWidth, cameraHeight)
@@ -359,7 +366,14 @@ class CameraService : LifecycleService() {
 
         cameraEncoder.onClientDisconnected = {
             isClientConnected = false
-            Handler(Looper.getMainLooper()).post { connectionListener?.invoke(false) }
+            releaseWakeLock()
+            Handler(Looper.getMainLooper()).post {
+                connectionListener?.invoke(false)
+                try {
+                    cameraProvider?.unbindAll()
+                    Log.i(TAG, "Camera unbound on client disconnect to save power")
+                } catch (_: Exception) {}
+            }
             glHandler?.post {
                 destroyEglSurface(encoderEglSurface)
                 encoderEglSurface = null
@@ -371,8 +385,9 @@ class CameraService : LifecycleService() {
         // This runs BEFORE SurfaceView is ready, saving startup time
         preInitializeCamera()
 
-        // Pre-warm GL thread so it's ready when SurfaceView appears
+        // Pre-warm GL thread and initialize headless EGL pipeline
         preWarmGlThread()
+        initGlPipeline()
 
         orientationEventListener = object : android.view.OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
@@ -401,7 +416,7 @@ class CameraService : LifecycleService() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                NetworkDiscovery.startDiscoveryResponder(applicationContext)
+                NetworkDiscovery.startDiscoveryResponder(applicationContext) { isClientConnected }
             } catch (e: Exception) {
                 Log.e(TAG, "Error in NetworkDiscovery.startDiscoveryResponder", e)
             }
@@ -435,13 +450,18 @@ class CameraService : LifecycleService() {
     private fun handleThermalStatusChanged(status: Int) {
         Log.i(TAG, "Thermal status changed to: $status")
         when (status) {
+            PowerManager.THERMAL_STATUS_MODERATE -> {
+                if (bitrateLevel > 1) {
+                    Log.w(TAG, "Device warming up (MODERATE). Stepping down bitrate to Medium.")
+                    setVideoBitrateLevel(1)
+                }
+            }
             PowerManager.THERMAL_STATUS_SEVERE, PowerManager.THERMAL_STATUS_CRITICAL, PowerManager.THERMAL_STATUS_EMERGENCY -> {
                 if (!isThermalThrottling) {
                     isThermalThrottling = true
                     Log.w(TAG, "Device is getting too hot! Throttling down FPS and Bitrate.")
-                    // Fallback to 30 FPS and lowest bitrate to save device
-                    if (targetFps > 30) {
-                        setTargetFps(30)
+                    if (targetFps > 24) {
+                        setTargetFps(24)
                     }
                     if (bitrateLevel > 0) {
                         setVideoBitrateLevel(0)
@@ -461,51 +481,10 @@ class CameraService : LifecycleService() {
 
     // ==================== Public API ====================
 
-    private fun handleSurfaceCreated(surface: Surface, width: Int, height: Int) {
-        if (displaySurface != null) return // Evita inicializar múltiplas vezes
-        Log.i(TAG, "Display surface created")
-        displaySurface = surface
-        displayWidth = width.coerceAtLeast(1)
-        displayHeight = height.coerceAtLeast(1)
-        initGlPipeline()
-    }
-
-    fun setSurfaceView(surfaceView: SurfaceView) {
-        val holder = surfaceView.holder
-        holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {
-                handleSurfaceCreated(holder.surface, surfaceView.width, surfaceView.height)
-            }
-
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                displayWidth = width.coerceAtLeast(1)
-                displayHeight = height.coerceAtLeast(1)
-                glHandler?.post {
-                    recreateDisplayEglSurface(holder.surface)
-                }
-            }
-
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                Log.i(TAG, "Display surface destroyed")
-                glHandler?.post {
-                    destroyEglSurface(displayEglSurface)
-                    displayEglSurface = null
-                }
-                displaySurface = null
-            }
-        })
-
-        // Correção do Bug Xiaomi: Se a Surface já estiver válida (criada antes do callback), inicializa imediatamente
-        if (holder.surface != null && holder.surface.isValid) {
-            Log.i(TAG, "Display surface is already valid, initializing immediately")
-            handleSurfaceCreated(holder.surface, surfaceView.width, surfaceView.height)
-        }
-    }
-
     private var targetResolutionWidth = 1920
     private var targetResolutionHeight = 1080
     private var targetFps = 30
-    private var isBokehEnabled = true
+    private var isBokehEnabled = false
     private var bitrateLevel = 1
     private var currentLutName: String = "Nenhum"
 
@@ -533,7 +512,7 @@ class CameraService : LifecycleService() {
         glHandler?.post {
             val display = eglDisplay ?: return@post
             val context = eglContext ?: return@post
-            val curSurface = displayEglSurface ?: encoderEglSurface ?: pbufferSurface ?: return@post
+            val curSurface = encoderEglSurface ?: pbufferSurface ?: return@post
             EGL14.eglMakeCurrent(display, curSurface, curSurface, context)
 
             val resId = when (lutName) {
@@ -756,7 +735,7 @@ class CameraService : LifecycleService() {
         targetResolutionWidth = prefs.getInt("targetResolutionWidth", 1920)
         targetResolutionHeight = prefs.getInt("targetResolutionHeight", 1080)
         targetFps = prefs.getInt("targetFps", 30)
-        isBokehEnabled = prefs.getBoolean("isBokehEnabled", true)
+        isBokehEnabled = prefs.getBoolean("isBokehEnabled", false)
         currentLutName = prefs.getString("currentLutName", "Nenhum") ?: "Nenhum"
         
         val savedTemp = prefs.getFloat("temperature", 5000f)
@@ -774,7 +753,7 @@ class CameraService : LifecycleService() {
         val savedHue = prefs.getFloat("hue", 0f)
         val savedVignette = prefs.getFloat("vignette", 0f)
         val savedSmooth = prefs.getFloat("skinSmoothing", 0f)
-        val savedDenoise = prefs.getFloat("denoise", 50f)
+        val savedDenoise = prefs.getFloat("denoise", 0f)
         val savedVibrance = prefs.getFloat("vibrance", 0f)
         
         // Se o renderer já existir, aplica. Se não, no init() será aplicado.
@@ -904,14 +883,14 @@ class CameraService : LifecycleService() {
                 extensionsManager = extFuture.get()
                 Log.i(TAG, "ExtensionsManager ready")
 
-                // If camera is already bound, rebind with extensions
-                if (cameraSurface != null && isBokehEnabled) {
+                // If camera is already bound while streaming, rebind with extensions
+                if (isClientConnected && cameraSurface != null && isBokehEnabled) {
                     bindCameraUseCases()
                 }
             }, ContextCompat.getMainExecutor(this))
 
-            // If GL is already set up (SurfaceView was fast), bind camera now
-            if (cameraSurface != null) {
+            // Only bind camera if a client is already connected
+            if (isClientConnected && cameraSurface != null) {
                 bindCameraUseCases()
             }
         }, ContextCompat.getMainExecutor(this))
@@ -1039,17 +1018,13 @@ class CameraService : LifecycleService() {
             if (eglDisplay == null || eglDisplay == EGL14.EGL_NO_DISPLAY) {
                 setupEgl()
                 setupCameraTexture()
-            } else {
-                // EGL already set up, just recreate display surface
-                displaySurface?.let { recreateDisplayEglSurface(it) }
             }
 
-            // Bind camera on main thread (provider may already be ready)
+            // Bind camera on main thread only if a PC client is connected
             Handler(Looper.getMainLooper()).post {
-                if (cameraProvider != null) {
+                if (isClientConnected && cameraProvider != null) {
                     bindCameraUseCases()
                 }
-                // else: preInitializeCamera() will call bindCameraUseCases() when ready
             }
         }
     }
@@ -1127,17 +1102,12 @@ class CameraService : LifecycleService() {
         renderer.hue = prefs.getFloat("hue", 0f)
         renderer.vignette = prefs.getFloat("vignette", 0f)
         renderer.skinSmoothing = prefs.getFloat("skinSmoothing", 0f)
-        renderer.denoise = prefs.getFloat("denoise", 50f)
+        renderer.denoise = prefs.getFloat("denoise", 0f)
         
         // Load initial LUT
         setLut(currentLutName)
 
-        // Create display EGL surface
-        displaySurface?.let {
-            displayEglSurface = createEglWindowSurface(it)
-        }
-
-        Log.i(TAG, "EGL pipeline initialized")
+        Log.i(TAG, "Headless EGL pipeline initialized")
     }
 
     private fun setupCameraTexture() {
@@ -1162,7 +1132,7 @@ class CameraService : LifecycleService() {
 
     /**
      * Called on GL thread when a new camera frame is available.
-     * Renders the frame to both the encoder surface and the display surface.
+     * Renders the frame to the encoder surface only when a desktop client is connected.
      */
     private fun onFrameAvailable() {
         val st = cameraSurfaceTexture ?: return
@@ -1171,7 +1141,7 @@ class CameraService : LifecycleService() {
 
         try {
             // ALWAYS make a valid EGL surface current BEFORE calling updateTexImage()!
-            val currentSurface = displayEglSurface ?: encoderEglSurface ?: pbufferSurface ?: return
+            val currentSurface = encoderEglSurface ?: pbufferSurface ?: return
             if (!EGL14.eglMakeCurrent(display, currentSurface, currentSurface, context)) {
                 return
             }
@@ -1184,9 +1154,7 @@ class CameraService : LifecycleService() {
                 return
             }
 
-            if (encoderEglSurface == null && displayEglSurface == null) {
-                return
-            }
+            val surface = encoderEglSurface ?: return
 
             // Apply CameraX's required rotation plus a -90 degree offset to counteract 
             // the SurfaceTexture's automatic rotation to portrait, keeping the image landscape.
@@ -1199,44 +1167,18 @@ class CameraService : LifecycleService() {
             }
             android.opengl.Matrix.translateM(stMatrix, 0, -0.5f, -0.5f, 0f)
 
-            // Apply the heavy GLSL pipeline and temporal stabilization ONCE per frame into an FBO
-            if (encoderEglSurface != null) {
-                EGL14.eglMakeCurrent(display, encoderEglSurface, encoderEglSurface, context)
-            } else if (displayEglSurface != null) {
-                EGL14.eglMakeCurrent(display, displayEglSurface, displayEglSurface, context)
-            }
-            textureRenderer?.processToFBO(cameraOesTextureId, stMatrix, cameraWidth, cameraHeight)
+            val useEffects = textureRenderer?.hasActiveEffects() == true
 
-            // Render to encoder surface (if available)
-            encoderEglSurface?.let { surface ->
+            EGL14.eglMakeCurrent(display, surface, surface, context)
+            if (useEffects) {
+                textureRenderer?.processToFBO(cameraOesTextureId, stMatrix, cameraWidth, cameraHeight)
                 EGL14.eglMakeCurrent(display, surface, surface, context)
                 textureRenderer?.drawFBO(0, 0, cameraWidth, cameraHeight)
-                EGLExt.eglPresentationTimeANDROID(display, surface, st.timestamp)
-                EGL14.eglSwapBuffers(display, surface)
+            } else {
+                textureRenderer?.drawDirectOES(cameraOesTextureId, stMatrix, 0, 0, cameraWidth, cameraHeight)
             }
-
-            // Render to display surface (if available)
-            displayEglSurface?.let { surface ->
-                EGL14.eglMakeCurrent(display, surface, surface, context)
-                
-                val camRatio = cameraWidth.toFloat() / cameraHeight.toFloat()
-                val viewRatio = displayWidth.toFloat() / displayHeight.toFloat()
-                var vpX = 0
-                var vpY = 0
-                var vpWidth = displayWidth
-                var vpHeight = displayHeight
-
-                if (viewRatio > camRatio) {
-                    vpWidth = (displayHeight * camRatio).toInt()
-                    vpX = (displayWidth - vpWidth) / 2
-                } else {
-                    vpHeight = (displayWidth / camRatio).toInt()
-                    vpY = (displayHeight - vpHeight) / 2
-                }
-
-                textureRenderer?.drawFBO(vpX, vpY, vpWidth, vpHeight)
-                EGL14.eglSwapBuffers(display, surface)
-            }
+            EGLExt.eglPresentationTimeANDROID(display, surface, st.timestamp)
+            EGL14.eglSwapBuffers(display, surface)
 
         } catch (e: Exception) {
             Log.e(TAG, "Error rendering frame", e)
@@ -1259,11 +1201,6 @@ class CameraService : LifecycleService() {
         }
     }
 
-    private fun recreateDisplayEglSurface(surface: Surface) {
-        destroyEglSurface(displayEglSurface)
-        displayEglSurface = createEglWindowSurface(surface)
-    }
-
     private fun destroyEglSurface(surface: EGLSurface?) {
         if (surface != null && surface != EGL14.EGL_NO_SURFACE) {
             // Make pbuffer current before destroying
@@ -1282,7 +1219,6 @@ class CameraService : LifecycleService() {
                     GLES20.glDeleteTextures(1, intArrayOf(cameraOesTextureId), 0)
                 }
                 destroyEglSurface(encoderEglSurface)
-                destroyEglSurface(displayEglSurface)
                 destroyEglSurface(pbufferSurface)
                 if (eglDisplay != null && eglDisplay != EGL14.EGL_NO_DISPLAY) {
                     EGL14.eglDestroyContext(eglDisplay, eglContext)
@@ -1349,14 +1285,16 @@ class CameraService : LifecycleService() {
                 cameraRotationDegrees = info.rotationDegrees
                 Log.i(TAG, "Camera active resolution: ${cameraWidth}x${cameraHeight} (Rot: ${info.rotationDegrees})")
 
-                // Initialize encoder with landscape dimensions
-                glHandler?.post {
-                    cameraEncoder.setFps(targetFps)
-                    val encoderSurface = cameraEncoder.initEncoder(cameraWidth, cameraHeight)
-                    if (encoderSurface != null) {
-                        destroyEglSurface(encoderEglSurface)
-                        encoderEglSurface = createEglWindowSurface(encoderSurface)
-                        Log.i(TAG, "Encoder EGL surface created for ${cameraWidth}x${cameraHeight} at $targetFps FPS")
+                // Only initialize encoder when a desktop client is actually connected
+                if (isClientConnected) {
+                    glHandler?.post {
+                        cameraEncoder.setFps(targetFps)
+                        val encoderSurface = cameraEncoder.initEncoder(cameraWidth, cameraHeight)
+                        if (encoderSurface != null) {
+                            destroyEglSurface(encoderEglSurface)
+                            encoderEglSurface = createEglWindowSurface(encoderSurface)
+                            Log.i(TAG, "Encoder EGL surface created for ${cameraWidth}x${cameraHeight} at $targetFps FPS")
+                        }
                     }
                 }
 
