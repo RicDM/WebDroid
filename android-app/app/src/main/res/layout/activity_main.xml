@@ -101,6 +101,16 @@
                     android:textColor="#00E5FF"
                     app:strokeColor="#00E5FF" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnGithubToken"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Configurar Token GitHub (Repo Privado)"
+                    android:textColor="#88FFFFFF"
+                    android:textSize="12sp" />
+
                 <TextView
                     android:id="@+id/tvUpdateStatus"
                     android:layout_width="match_parent"

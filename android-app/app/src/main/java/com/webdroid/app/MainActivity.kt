@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.IBinder
 import android.util.Log
 import android.view.View
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -77,6 +78,10 @@ class MainActivity : AppCompatActivity() {
             checkUpdatesFromUI()
         }
 
+        viewBinding.btnGithubToken.setOnClickListener {
+            showGithubTokenDialog()
+        }
+
         viewBinding.btnCloseApp.setOnClickListener {
             val intent = Intent(this, CameraService::class.java).apply {
                 action = CameraService.ACTION_STOP_SERVICE
@@ -134,11 +139,44 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkUpdatesSilently() {
         lifecycleScope.launch {
-            val result = GitHubUpdater.checkForUpdate()
+            val result = GitHubUpdater.checkForUpdate(this@MainActivity)
             if (result is GitHubUpdater.CheckResult.UpdateAvailable && !isFinishing && !isDestroyed) {
                 showUpdateAvailableDialog(result.release)
             }
         }
+    }
+
+    private fun showGithubTokenDialog() {
+        val input = EditText(this).apply {
+            hint = "github_pat_... (vazio para remover)"
+            setText(GitHubUpdater.getSavedToken(this@MainActivity))
+            setSingleLine()
+        }
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Token GitHub")
+            .setMessage("Necessário apenas se o repositório for privado (permissão Contents: Read-only).")
+            .setView(container)
+            .setPositiveButton("Salvar") { _, _ ->
+                val token = input.text.toString().trim()
+                GitHubUpdater.saveToken(this, token)
+                Toast.makeText(
+                    this,
+                    if (token.isNotEmpty()) "Token salvo!" else "Token removido.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                if (token.isNotEmpty()) {
+                    checkUpdatesFromUI()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun checkUpdatesFromUI() {
@@ -148,7 +186,7 @@ class MainActivity : AppCompatActivity() {
         viewBinding.tvUpdateStatus.text = "Consultando GitHub Releases..."
 
         lifecycleScope.launch {
-            when (val result = GitHubUpdater.checkForUpdate()) {
+            when (val result = GitHubUpdater.checkForUpdate(this@MainActivity)) {
                 is GitHubUpdater.CheckResult.UpdateAvailable -> {
                     viewBinding.tvUpdateStatus.text = "Nova versão disponível: ${result.release.releaseName}"
                     showUpdateAvailableDialog(result.release)

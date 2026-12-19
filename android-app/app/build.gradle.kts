@@ -15,13 +15,27 @@ android {
         versionCode = githubRunNumber ?: 1
         versionName = if (githubRunNumber != null) "1.0.$githubRunNumber" else "1.0"
         buildConfigField("String", "GITHUB_REPO", "\"RicDM/WebDroid\"")
+        val readToken = (System.getenv("WEBDROID_READ_TOKEN") ?: "").replace("\"", "")
+        buildConfigField("String", "GITHUB_TOKEN", "\"$readToken\"")
+    }
+
+    signingConfigs {
+        create("sharedDebug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("sharedDebug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("sharedDebug")
         }
     }
     compileOptions {

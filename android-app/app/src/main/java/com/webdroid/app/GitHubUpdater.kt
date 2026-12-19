@@ -16,9 +16,13 @@ import java.net.URL
 
 /**
  * Checks GitHub Releases for newer automated APK builds and handles downloading
- * and launching the Android package installer.
+ * and launching the Android package installer. Supports both public repositories
+ * and private repositories (via an optional GitHub Personal Access Token).
  */
 object GitHubUpdater {
+
+    private const val PREFS_NAME = "WebDroidPrefs"
+    private const val KEY_GITHUB_TOKEN = "github_token"
 
     data class ReleaseInfo(
         val tagName: String,
@@ -26,6 +30,7 @@ object GitHubUpdater {
         val releaseName: String,
         val releaseNotes: String,
         val apkDownloadUrl: String,
+        val apkApiUrl: String,
         val apkSizeBytes: Long
     )
 
@@ -35,18 +40,37 @@ object GitHubUpdater {
         data class Error(val message: String) : CheckResult()
     }
 
+    fun getSavedToken(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_GITHUB_TOKEN, "")?.trim().orEmpty()
+    }
+
+    fun saveToken(context: Context, token: String) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_GITHUB_TOKEN, token.trim())
+            .apply()
+    }
+
+    private fun resolveToken(context: Context): String {
+        val saved = getSavedToken(context)
+        if (saved.isNotEmpty()) return saved
+        return BuildConfig.GITHUB_TOKEN.trim()
+    }
+
     /**
      * Queries the GitHub Releases API for the latest release and compares its build
      * number against [BuildConfig.VERSION_CODE]. Falls back to the GitHub web
-     * redirect endpoint if the API is rate-limited (HTTP 403).
+     * redirect endpoint if the API is rate-limited (HTTP 403/429) on public repos.
      */
-    suspend fun checkForUpdate(): CheckResult = withContext(Dispatchers.IO) {
-        val apiResult = checkViaApi()
+    suspend fun checkForUpdate(context: Context): CheckResult = withContext(Dispatchers.IO) {
+        val token = resolveToken(context)
+        val apiResult = checkViaApi(token)
         if (apiResult != null) return@withContext apiResult
-        checkViaWebRedirect()
+        checkViaWebRedirect(hasToken = token.isNotEmpty())
     }
 
-    private fun checkViaApi(): CheckResult? {
+    private fun checkViaApi(token: String): CheckResult? {
         val apiUrl = "https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest"
         var connection: HttpURLConnection? = null
         return try {
@@ -56,15 +80,27 @@ object GitHubUpdater {
                 readTimeout = 15_000
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "WebDroid-Android/${BuildConfig.VERSION_NAME}")
+                if (token.isNotEmpty()) {
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
             }
 
             val code = connection.responseCode
+            if (code == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                return CheckResult.Error("Token GitHub inválido ou expirado (HTTP 401).")
+            }
             if (code == HttpURLConnection.HTTP_FORBIDDEN || code == 429) {
                 // Unauthenticated API rate limit hit; fall back to web redirect.
                 return null
             }
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                return CheckResult.Error("Nenhuma release encontrada no GitHub ainda.")
+                return CheckResult.Error(
+                    if (token.isEmpty()) {
+                        "Release não encontrada (se o repo for privado, informe um Token GitHub)."
+                    } else {
+                        "Nenhuma release encontrada no GitHub ainda."
+                    }
+                )
             }
             if (code !in 200..299) {
                 return null
@@ -78,21 +114,23 @@ object GitHubUpdater {
                 ?: return CheckResult.Error("Tag de release inválida: $tagName")
 
             val assets = json.optJSONArray("assets")
-            var apkUrl: String? = null
+            var apkBrowserUrl: String? = null
+            var apkApiUrl: String? = null
             var apkSize = 0L
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.getJSONObject(i)
                     val name = asset.optString("name", "")
                     if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = asset.optString("browser_download_url", "")
+                        apkBrowserUrl = asset.optString("browser_download_url", "")
+                        apkApiUrl = asset.optString("url", "")
                         apkSize = asset.optLong("size", 0L)
                         if (name.equals("app-release.apk", ignoreCase = true)) break
                     }
                 }
             }
 
-            if (apkUrl.isNullOrBlank()) {
+            if (apkBrowserUrl.isNullOrBlank() && apkApiUrl.isNullOrBlank()) {
                 return CheckResult.Error("Nenhum arquivo APK encontrado na release $tagName.")
             }
 
@@ -103,7 +141,8 @@ object GitHubUpdater {
                     buildNumber = buildNumber,
                     releaseName = json.optString("name", tagName).ifBlank { tagName },
                     releaseNotes = json.optString("body", "").trim(),
-                    apkDownloadUrl = apkUrl,
+                    apkDownloadUrl = apkBrowserUrl.orEmpty(),
+                    apkApiUrl = apkApiUrl.orEmpty(),
                     apkSizeBytes = apkSize
                 )
                 CheckResult.UpdateAvailable(release)
@@ -117,7 +156,7 @@ object GitHubUpdater {
         }
     }
 
-    private fun checkViaWebRedirect(): CheckResult {
+    private fun checkViaWebRedirect(hasToken: Boolean): CheckResult {
         val latestUrl = "https://github.com/${BuildConfig.GITHUB_REPO}/releases/latest"
         var connection: HttpURLConnection? = null
         return try {
@@ -131,7 +170,13 @@ object GitHubUpdater {
 
             val code = connection.responseCode
             if (code == HttpURLConnection.HTTP_NOT_FOUND) {
-                return CheckResult.Error("Nenhuma release encontrada no GitHub ainda.")
+                return CheckResult.Error(
+                    if (!hasToken) {
+                        "Release não encontrada (se o repo for privado, informe um Token GitHub)."
+                    } else {
+                        "Nenhuma release encontrada no GitHub ainda."
+                    }
+                )
             }
 
             val location = connection.getHeaderField("Location")
@@ -154,6 +199,7 @@ object GitHubUpdater {
                     releaseName = "WebDroid Build #$buildNumber",
                     releaseNotes = "",
                     apkDownloadUrl = apkUrl,
+                    apkApiUrl = "",
                     apkSizeBytes = 0L
                 )
                 CheckResult.UpdateAvailable(release)
@@ -191,7 +237,8 @@ object GitHubUpdater {
 
     /**
      * Downloads the APK from [release] into the app's cache directory, reporting
-     * progress (0..100, or -1 if total size is unknown).
+     * progress (0..100, or -1 if total size is unknown). Handles authenticated
+     * private-repo asset redirects cleanly.
      */
     suspend fun downloadApk(
         context: Context,
@@ -206,7 +253,38 @@ object GitHubUpdater {
             if (tempFile.exists()) tempFile.delete()
             if (targetFile.exists()) targetFile.delete()
 
-            connection = (URL(release.apkDownloadUrl).openConnection() as HttpURLConnection).apply {
+            val token = resolveToken(context)
+            var downloadUrl = if (token.isNotEmpty() && release.apkApiUrl.isNotEmpty()) {
+                release.apkApiUrl
+            } else {
+                release.apkDownloadUrl
+            }
+
+            // If authenticated via API asset URL, resolve the 302 redirect first without
+            // forwarding the Authorization header to GitHub's S3/objects host.
+            if (token.isNotEmpty() && release.apkApiUrl.isNotEmpty()) {
+                val apiConn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    setRequestProperty("Accept", "application/octet-stream")
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("User-Agent", "WebDroid-Android/${BuildConfig.VERSION_NAME}")
+                }
+                val redirectCode = apiConn.responseCode
+                val location = apiConn.getHeaderField("Location")
+                apiConn.disconnect()
+                if (redirectCode in 300..399 && !location.isNullOrBlank()) {
+                    downloadUrl = location
+                } else if (redirectCode !in 200..299) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Download falhou ao autenticar (HTTP $redirectCode)")
+                    )
+                }
+            }
+
+            connection = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = true
                 connectTimeout = 15_000
